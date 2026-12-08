@@ -1,0 +1,36 @@
+# Changelog
+
+Todos los cambios relevantes de **StreamApp** (App Nativa iOS SwiftUI + Backend BFF FastAPI) siguen [Versionado Semántico (SemVer)](https://semver.org/lang/es/).
+
+## [1.3.0] — 2026-12-08
+### Añadido
+- **Borrado completo del servidor (`DELETE /api/media/{movie|tv}/{id}`):** elimina películas/series de Radarr/Sonarr borrando los archivos del disco (`deleteFiles=true`), cancela descargas activas en cola/qBittorrent y limpia el registro en Seerr.
+- **Borrado completo desde Descargas (`deleteMedia=true`):** nuevo tercer switch en el modal de cancelación para eliminar la serie/película entera del servidor además del torrent.
+- **Bloque "Eliminar película/serie del servidor"** con diálogo de confirmación nativo dentro de la ficha de detalle en iOS.
+- **Control de versiones unificado (`VERSION` + `CHANGELOG.md`):**
+  - El BFF lee automáticamente la versión desde `VERSION` y la expone en `/api/health`.
+  - La app iOS muestra en **Ajustes** la versión/build instalada (`CFBundleShortVersionString` + `CFBundleVersion`) junto a la versión del BFF conectado.
+  - GitHub Actions nombra cada artifact y archivo `.ipa` con su versión y número de build (`StreamApp-vX.Y.Z-bN-unsigned.ipa`).
+
+## [1.2.0] — 2026-12-08
+### Mejorado
+- **Barra inferior Liquid Glass siempre visible** (`.tabBarMinimizeBehavior(.never)` en iOS 26/27).
+- **Avisos (toasts) descartables deslizando hacia arriba** con gesto fluido y botón rápido `Ajustes` cuando falta la URL de Tailscale.
+- **Sinopsis plegable (`Leer más / Leer menos`)** en el detalle para ver las temporadas al instante.
+### Añadido
+- **Paginación (`Cargar más resultados`)** y filtro rápido `Sin pedir` en Explorar.
+- **Menú contextual nativo** (mantener pulsado) para solicitar películas en 1 toque, copiar título/release o cancelar descargas.
+- **Progreso global** en el Bento de Descargas y botón `Explorar catálogo` en estado vacío.
+
+## [1.1.0] — 2026-12-08
+### Corregido
+- Corregido el desbordamiento horizontal de imágenes `16:9` y tarjetas en iPhone 13 y pantallas compactas (`375pt–440pt`).
+- Eliminada la doble burbuja Liquid Glass en los botones de barra superior (`Casa / Tailscale` y `✕`).
+- Alineación exacta de altura en la cabecera Bento de Descargas.
+
+## [1.0.0] — 2026-12-08
+### Añadido
+- Primera versión completa de **StreamApp**:
+  - Backend BFF en FastAPI + Docker (`Seerr`, `Radarr`, `Sonarr`, `qBittorrent`) con seguridad opcional `APP_TOKEN` (`X-App-Token`).
+  - App nativa iOS 17+ / Liquid Glass (iOS 26/27) en SwiftUI con perfiles rápidos `Casa (LAN)` y `Fuera (Tailscale)`, buscador con *debounce* de 400 ms, selector de temporadas y monitor de descargas en vivo cada 3 s.
+  - Workflow de GitHub Actions en `macos-26` para compilar `StreamApp-unsigned.ipa` sin Mac físico.

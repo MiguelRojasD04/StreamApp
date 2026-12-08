@@ -1,8 +1,19 @@
 """Configuración centralizada cargada desde variables de entorno."""
 
 from functools import lru_cache
+from pathlib import Path
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def _load_app_version() -> str:
+    """Lee la versión actual desde el archivo VERSION en la raíz del proyecto."""
+    version_file = Path(__file__).resolve().parent.parent / "VERSION"
+    if version_file.exists():
+        text = version_file.read_text(encoding="utf-8").strip()
+        if text:
+            return text
+    return "1.3.0"
 
 
 class Settings(BaseSettings):
@@ -17,7 +28,7 @@ class Settings(BaseSettings):
 
     # Identidad de la app
     app_name: str = "StreamApp Media BFF"
-    app_version: str = "1.0.0"
+    app_version: str = _load_app_version()
 
     # Seerr / Jellyseerr / Overseerr
     seerr_url: str = "http://jellyseerr:5055"

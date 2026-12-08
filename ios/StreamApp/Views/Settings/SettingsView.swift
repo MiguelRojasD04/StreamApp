@@ -253,11 +253,35 @@ struct SettingsView: View {
 
                 Section {
                     HStack {
-                        Text("Versión")
+                        Text("App iOS")
                         Spacer()
-                        Text("1.0.0")
-                            .font(.system(.subheadline, design: .rounded))
+                        Text(appVersionDisplay)
+                            .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                            .monospacedDigit()
                             .foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Text("Servidor BFF")
+                        Spacer()
+                        if let serverVer = health?.version {
+                            HStack(spacing: 6) {
+                                if serverVer != appShortVersion {
+                                    Text("Desactualizado")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(AppleTheme.orange)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(AppleTheme.orange.opacity(0.16), in: Capsule())
+                                }
+                                Text("v\(serverVer)")
+                                    .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(serverVer == appShortVersion ? AppleTheme.green : AppleTheme.orange)
+                            }
+                        } else {
+                            Text("—")
+                                .foregroundStyle(.tertiary)
+                        }
                     }
                     HStack {
                         Text("Arquitectura")
@@ -281,6 +305,18 @@ struct SettingsView: View {
                 await checkHealth()
             }
         }
+    }
+
+    private var appShortVersion: String {
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.3.0"
+    }
+
+    private var appBuildNumber: String {
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "1"
+    }
+
+    private var appVersionDisplay: String {
+        "v\(appShortVersion) (build \(appBuildNumber))"
     }
 
     private func saveConnectionSettings() {

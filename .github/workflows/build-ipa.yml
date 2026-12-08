@@ -5,6 +5,7 @@ on:
     branches: [main, master]
     paths:
       - "ios/**"
+      - "VERSION"
       - ".github/workflows/build-ipa.yml"
   workflow_dispatch:
     inputs:
@@ -13,9 +14,9 @@ on:
         required: false
         default: "local.streamapp.ios"
       version:
-        description: "Versión de la app (CFBundleShortVersionString)"
+        description: "Versión opcional (si se deja vacía, lee automáticamente el archivo VERSION)"
         required: false
-        default: "1.0.0"
+        default: ""
 
 jobs:
   build-ipa:
@@ -25,6 +26,24 @@ jobs:
     steps:
       - name: Checkout del repositorio
         uses: actions/checkout@v4
+
+      - name: Resolver versión y número de build
+        id: meta
+        run: |
+          INPUT_VER="${{ github.event.inputs.version }}"
+          if [ -n "$INPUT_VER" ]; then
+            APP_VERSION="$INPUT_VER"
+          elif [ -f VERSION ]; then
+            APP_VERSION="$(tr -d '[:space:]' < VERSION)"
+          else
+            APP_VERSION="1.0.0"
+          fi
+          BUILD_NUMBER="${{ github.run_number }}"
+          IPA_NAME="StreamApp-v${APP_VERSION}-b${BUILD_NUMBER}-unsigned.ipa"
+          echo "app_version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "build_number=${BUILD_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "ipa_name=${IPA_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Compilando StreamApp v${APP_VERSION} (build ${BUILD_NUMBER}) -> ${IPA_NAME}"
 
       - name: Seleccionar la versión más reciente de Xcode (Liquid Glass SDK)
         run: |
@@ -47,7 +66,8 @@ jobs:
         working-directory: ios
         env:
           BUNDLE_ID: ${{ github.event.inputs.bundle_id || 'local.streamapp.ios' }}
-          APP_VERSION: ${{ github.event.inputs.version || '1.0.0' }}
+          APP_VERSION: ${{ steps.meta.outputs.app_version }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
         run: |
           set -o pipefail
           xcodebuild \
@@ -59,6 +79,7 @@ jobs:
             -derivedDataPath build \
             PRODUCT_BUNDLE_IDENTIFIER="${BUNDLE_ID}" \
             MARKETING_VERSION="${APP_VERSION}" \
+            CURRENT_PROJECT_VERSION="${BUILD_NUMBER}" \
             CODE_SIGN_STYLE=Manual \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
@@ -66,18 +87,28 @@ jobs:
             AD_HOC_CODE_SIGNING_ALLOWED=NO \
             build
 
-      - name: Empaquetar Payload/StreamApp.app en StreamApp-unsigned.ipa
+      - name: Empaquetar Payload/StreamApp.app en IPA versionado
         working-directory: ios
+        env:
+          IPA_NAME: ${{ steps.meta.outputs.ipa_name }}
         run: |
-          rm -rf Payload StreamApp-unsigned.ipa
+          rm -rf Payload *.ipa
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/StreamApp.app Payload/
-          zip -qry StreamApp-unsigned.ipa Payload
-          ls -lh StreamApp-unsigned.ipa
+          zip -qry "${IPA_NAME}" Payload
+          ls -lh "${IPA_NAME}"
 
-      - name: Subir StreamApp-unsigned.ipa como Artifact
+      - name: Subir IPA versionado como Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: StreamApp-unsigned-ipa
-          path: ios/StreamApp-unsigned.ipa
+          name: StreamApp-v${{ steps.meta.outputs.app_version }}-b${{ steps.meta.outputs.build_number }}-ipa
+          path: ios/${{ steps.meta.outputs.ipa_name }}
           retention-days: 30
+
+      - name: Resumen de la compilación
+        run: |
+          {
+            echo "### StreamApp iOS v${{ steps.meta.outputs.app_version }} (build ${{ steps.meta.outputs.build_number }})"
+            echo "- **Archivo IPA:** \`${{ steps.meta.outputs.ipa_name }}\`"
+            echo "- **Commit:** \`${{ github.sha }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

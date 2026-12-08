@@ -17,7 +17,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 RUN addgroup --system --gid 10001 appgroup \
     && adduser --system --uid 10001 --ingroup appgroup --no-create-home appuser
 
-# Copiar únicamente el código del BFF FastAPI
+# Copiar el archivo VERSION y el código del BFF FastAPI
+COPY --chown=appuser:appgroup VERSION ./VERSION
 COPY --chown=appuser:appgroup app ./app
 
 USER appuser

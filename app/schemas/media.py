@@ -1,0 +1,97 @@
+"""Schemas Pydantic para búsqueda, detalle y solicitudes de contenido vía Seerr."""
+
+from typing import Literal, Optional, Union
+from pydantic import BaseModel, Field
+
+MediaType = Literal["movie", "tv"]
+MediaAvailability = Literal[
+    "available",
+    "partially_available",
+    "processing",
+    "pending",
+    "unavailable",
+]
+
+
+class MediaSearchItem(BaseModel):
+    """Tarjeta normalizada de película o serie devuelta por Seerr."""
+
+    id: int
+    media_type: MediaType
+    title: str
+    original_title: Optional[str] = None
+    year: Optional[str] = None
+    overview: str = ""
+    poster_url: Optional[str] = None
+    backdrop_url: Optional[str] = None
+    rating: Optional[float] = None
+    availability: MediaAvailability = "unavailable"
+    availability_label: str = "No disponible"
+    media_status_code: Optional[int] = None
+
+
+class SearchResponse(BaseModel):
+    """Respuesta unificada de búsqueda o exploración."""
+
+    query: str = ""
+    page: int = 1
+    total_pages: int = 1
+    total_results: int = 0
+    results: list[MediaSearchItem] = Field(default_factory=list)
+
+
+class SeasonInfo(BaseModel):
+    """Estado e información de una temporada individual de una serie."""
+
+    season_number: int
+    name: str
+    episode_count: int = 0
+    air_date: Optional[str] = None
+    poster_url: Optional[str] = None
+    availability: MediaAvailability = "unavailable"
+    availability_label: str = "No disponible"
+    requestable: bool = True
+
+
+class MediaDetailResponse(BaseModel):
+    """Vista de detalle de película o serie con temporadas y estado real."""
+
+    id: int
+    media_type: MediaType
+    title: str
+    original_title: Optional[str] = None
+    tagline: Optional[str] = None
+    year: Optional[str] = None
+    overview: str = ""
+    poster_url: Optional[str] = None
+    backdrop_url: Optional[str] = None
+    rating: Optional[float] = None
+    runtime: Optional[int] = None
+    genres: list[str] = Field(default_factory=list)
+    status: Optional[str] = None
+    availability: MediaAvailability = "unavailable"
+    availability_label: str = "No disponible"
+    number_of_seasons: Optional[int] = None
+    number_of_episodes: Optional[int] = None
+    seasons: list[SeasonInfo] = Field(default_factory=list)
+    requestable: bool = True
+
+
+class MediaRequestPayload(BaseModel):
+    """Payload enviado por el frontend para solicitar película o temporadas de serie."""
+
+    media_type: MediaType
+    media_id: int = Field(..., gt=0)
+    seasons: Optional[Union[list[int], Literal["all"]]] = None
+    is_4k: bool = False
+
+
+class MediaRequestResponse(BaseModel):
+    """Confirmación tras enviar una solicitud a Seerr."""
+
+    success: bool = True
+    request_id: Optional[int] = None
+    media_type: MediaType
+    media_id: int
+    status: str = "pending"
+    message: str

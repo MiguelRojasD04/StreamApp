@@ -1,0 +1,480 @@
+import SwiftUI
+
+struct MediaDetailSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var toast: ToastManager
+
+    let mediaType: MediaType
+    let mediaId: Int
+    let previewTitle: String
+    let onRequested: () -> Void
+
+    @State private var detail: MediaDetailResponse?
+    @State private var isLoading: Bool = true
+    @State private var isSubmitting: Bool = false
+    @State private var errorMessage: String?
+    @State private var selectedSeasons: Set<Int> = []
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if isLoading {
+                    VStack(spacing: 14) {
+                        ProgressView()
+                            .controlSize(.large)
+                        Text("Cargando \(previewTitle)...")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color.black)
+                } else if let error = errorMessage {
+                    ContentUnavailableView {
+                        Label("Error al cargar", systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text(error)
+                    } actions: {
+                        Button("Reintentar") {
+                            Task { await loadDetail() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    .background(Color.black)
+                } else if let detail {
+                    detailScrollContent(detail)
+                }
+            }
+            .background(Color.black)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        Haptics.light()
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.92))
+                            .frame(width: 32, height: 32)
+                            .liquidGlassCircle(interactive: true)
+                    }
+                }
+            }
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .task {
+                await loadDetail()
+            }
+        }
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(28)
+    }
+
+    @ViewBuilder
+    private func detailScrollContent(_ detail: MediaDetailResponse) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                // Hero Backdrop + Póster estilo Apple TV+
+                ZStack(alignment: .bottomLeading) {
+                    backdropHeader(detail)
+
+                    HStack(alignment: .bottom, spacing: 15) {
+                        AsyncPosterView(urlString: detail.posterUrl, mediaType: detail.mediaType)
+                            .frame(width: 102, height: 152)
+                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .strokeBorder(AppleTheme.specularBorder, lineWidth: 0.9)
+                            )
+                            .shadow(color: .black.opacity(0.65), radius: 16, y: 8)
+
+                        VStack(alignment: .leading, spacing: 7) {
+                            MediaStatusPill(
+                                availability: detail.availability,
+                                label: detail.availabilityLabel
+                            )
+
+                            Text(detail.title)
+                                .font(.system(.title2, design: .default).weight(.bold))
+                                .foregroundStyle(.white)
+                                .lineLimit(3)
+
+                            HStack(spacing: 6) {
+                                Text(metadataSummary(detail))
+                                    .font(.system(.caption, design: .rounded).weight(.medium))
+                                    .foregroundStyle(.white.opacity(0.72))
+
+                                if let rating = detail.rating {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "star.fill")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundStyle(.yellow)
+                                        Text(String(format: "%.1f", rating))
+                                            .font(.system(.caption, design: .rounded).weight(.bold))
+                                            .monospacedDigit()
+                                            .foregroundStyle(.yellow)
+                                    }
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.yellow.opacity(0.14), in: Capsule())
+                                }
+                            }
+                        }
+                        .padding(.bottom, 4)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 4)
+                }
+
+                VStack(alignment: .leading, spacing: 20) {
+                    // Géneros
+                    if !detail.genres.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(detail.genres.prefix(5), id: \.self) { genre in
+                                    Text(genre)
+                                        .font(.system(.caption, design: .rounded).weight(.medium))
+                                        .foregroundStyle(.white.opacity(0.88))
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 5.5)
+                                        .background(AppleTheme.surfaceElevated, in: Capsule())
+                                        .overlay(
+                                            Capsule().strokeBorder(Color.white.opacity(0.08), lineWidth: 0.6)
+                                        )
+                                }
+                            }
+                        }
+                    }
+
+                    // Tagline editorial si existe
+                    if let tagline = detail.tagline, !tagline.isEmpty {
+                        Text("“\(tagline)”")
+                            .font(.subheadline.italic())
+                            .foregroundStyle(.white.opacity(0.65))
+                    }
+
+                    // Sinopsis
+                    VStack(alignment: .leading, spacing: 7) {
+                        Text("Sinopsis")
+                            .appleSectionHeader()
+                        Text(detail.overview.isEmpty ? "Sin sinopsis disponible en español." : detail.overview)
+                            .font(.system(.subheadline, design: .default))
+                            .foregroundStyle(.white.opacity(0.86))
+                            .lineSpacing(4)
+                    }
+
+                    // Selector interactivo de temporadas para series
+                    if detail.mediaType == .tv {
+                        tvSeasonsList(detail)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 24)
+            }
+        }
+        .ignoresSafeArea(edges: .top)
+        // Barra inferior fija translúcida estilo App Store / Apple TV+ (siempre visible al alcance del pulgar)
+        .safeAreaInset(edge: .bottom) {
+            stickyActionDock(detail)
+        }
+    }
+
+    @ViewBuilder
+    private func backdropHeader(_ detail: MediaDetailResponse) -> some View {
+        ZStack {
+            LinearGradient(
+                colors: [AppleTheme.blue.opacity(0.32), Color(white: 0.08), .black],
+                startPoint: .topLeading,
+                endPoint: .bottom
+            )
+
+            if let backdrop = detail.backdropUrl ?? detail.posterUrl, let url = URL(string: backdrop) {
+                AsyncImage(url: url, transaction: Transaction(animation: .easeInOut(duration: 0.25))) { phase in
+                    if case .success(let image) = phase {
+                        image
+                            .resizable()
+                            .scaledToFill()
+                    }
+                }
+            }
+
+            LinearGradient(
+                stops: [
+                    .init(color: .black.opacity(0.18), location: 0.0),
+                    .init(color: .black.opacity(0.42), location: 0.45),
+                    .init(color: .black.opacity(0.88), location: 0.82),
+                    .init(color: .black, location: 1.0),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+        .frame(height: 276)
+        .clipped()
+    }
+
+    @ViewBuilder
+    private func tvSeasonsList(_ detail: MediaDetailResponse) -> some View {
+        let requestableSeasons = detail.seasons.filter(\.requestable)
+        let allSelected = !requestableSeasons.isEmpty && selectedSeasons.count == requestableSeasons.count
+
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Temporadas")
+                    .appleSectionHeader()
+                Spacer()
+                if !requestableSeasons.isEmpty {
+                    Button(allSelected ? "Deseleccionar todas" : "Seleccionar todas") {
+                        Haptics.selection()
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            if allSelected {
+                                selectedSeasons.removeAll()
+                            } else {
+                                selectedSeasons = Set(requestableSeasons.map(\.seasonNumber))
+                            }
+                        }
+                    }
+                    .font(.system(.caption, design: .rounded).weight(.semibold))
+                    .foregroundStyle(AppleTheme.blue)
+                }
+            }
+
+            VStack(spacing: 0) {
+                ForEach(Array(detail.seasons.enumerated()), id: \.element.id) { index, season in
+                    let isSelected = selectedSeasons.contains(season.seasonNumber)
+
+                    Button {
+                        guard season.requestable else { return }
+                        Haptics.selection()
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            if isSelected {
+                                selectedSeasons.remove(season.seasonNumber)
+                            } else {
+                                selectedSeasons.insert(season.seasonNumber)
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(
+                                systemName: !season.requestable
+                                    ? (season.availability == .available ? "checkmark.circle.fill" : "clock.fill")
+                                    : (isSelected ? "checkmark.circle.fill" : "circle")
+                            )
+                            .font(.system(size: 21))
+                            .foregroundStyle(
+                                !season.requestable
+                                    ? (season.availability == .available ? AppleTheme.green.opacity(0.75) : AppleTheme.orange.opacity(0.75))
+                                    : (isSelected ? AppleTheme.blue : .white.opacity(0.35))
+                            )
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(season.name)
+                                    .font(.system(.subheadline, design: .default).weight(.semibold))
+                                    .foregroundStyle(.white)
+                                Text(seasonSubtitle(season))
+                                    .font(.system(.caption, design: .rounded))
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            Spacer()
+
+                            MediaStatusPill(
+                                availability: season.availability,
+                                label: season.availabilityLabel
+                            )
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12.5)
+                        .background(isSelected && season.requestable ? AppleTheme.blue.opacity(0.13) : Color.clear)
+                        .opacity(season.requestable ? 1.0 : 0.62)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!season.requestable)
+
+                    if index < detail.seasons.count - 1 {
+                        Divider()
+                            .overlay(Color.white.opacity(0.08))
+                            .padding(.leading, 48)
+                    }
+                }
+            }
+            .appleCard(cornerRadius: 20)
+        }
+    }
+
+    @ViewBuilder
+    private func stickyActionDock(_ detail: MediaDetailResponse) -> some View {
+        // Cápsula flotante Liquid Glass (sin barra pesada de borde a borde, al estilo iOS 26/27)
+        Group {
+            if detail.mediaType == .movie {
+                movieDockAction(detail)
+            } else {
+                tvDockAction(detail)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
+    }
+
+    @ViewBuilder
+    private func movieDockAction(_ detail: MediaDetailResponse) -> some View {
+        if detail.requestable {
+            Button {
+                Haptics.medium()
+                Task { await submitRequest(detail) }
+            } label: {
+                HStack(spacing: 8) {
+                    if isSubmitting {
+                        ProgressView().tint(.white)
+                        Text("Enviando solicitud...")
+                    } else {
+                        Image(systemName: "plus.circle.fill")
+                        Text("Solicitar película")
+                    }
+                }
+                .font(.system(.headline, design: .rounded).weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 15)
+                .liquidGlassCapsule(tint: AppleTheme.blue, interactive: true)
+            }
+            .buttonStyle(AppleScaleButtonStyle())
+            .shadow(color: AppleTheme.blue.opacity(0.32), radius: 14, y: 6)
+            .disabled(isSubmitting)
+        } else {
+            let isAvail = detail.availability == .available
+            let text = isAvail ? "Disponible en tu servidor Jellyfin" : "Película ya solicitada o en proceso"
+            Label(text, systemImage: isAvail ? "checkmark.circle.fill" : "clock.fill")
+                .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                .foregroundStyle(isAvail ? AppleTheme.green : AppleTheme.orange)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 13.5)
+                .liquidGlassCapsule(tint: isAvail ? AppleTheme.green : AppleTheme.orange)
+        }
+    }
+
+    @ViewBuilder
+    private func tvDockAction(_ detail: MediaDetailResponse) -> some View {
+        let requestableSeasons = detail.seasons.filter(\.requestable)
+        if !requestableSeasons.isEmpty {
+            let disabled = selectedSeasons.isEmpty || isSubmitting
+            Button {
+                Haptics.medium()
+                Task { await submitRequest(detail) }
+            } label: {
+                HStack(spacing: 8) {
+                    if isSubmitting {
+                        ProgressView().tint(.white)
+                        Text("Enviando solicitud...")
+                    } else if selectedSeasons.isEmpty {
+                        Text("Selecciona al menos 1 temporada")
+                    } else {
+                        Image(systemName: "plus.circle.fill")
+                        Text(
+                            selectedSeasons.count == 1
+                                ? "Solicitar 1 temporada"
+                                : "Solicitar \(selectedSeasons.count) temporadas"
+                        )
+                    }
+                }
+                .font(.system(.headline, design: .rounded).weight(.semibold))
+                .foregroundStyle(disabled ? .white.opacity(0.55) : .white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 15)
+                .liquidGlassCapsule(tint: disabled ? nil : AppleTheme.blue, interactive: !disabled)
+            }
+            .buttonStyle(AppleScaleButtonStyle())
+            .shadow(color: disabled ? .clear : AppleTheme.blue.opacity(0.32), radius: 14, y: 6)
+            .disabled(disabled)
+        } else {
+            Label("Todas las temporadas disponibles o solicitadas", systemImage: "checkmark.circle.fill")
+                .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                .foregroundStyle(AppleTheme.green)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 13.5)
+                .liquidGlassCapsule(tint: AppleTheme.green)
+        }
+    }
+
+    private func metadataSummary(_ detail: MediaDetailResponse) -> String {
+        var parts: [String] = [detail.mediaType.displayLabel]
+        if let year = detail.year { parts.append(year) }
+        if detail.mediaType == .movie, let runtime = detail.runtime {
+            if runtime >= 60 {
+                let h = runtime / 60
+                let m = runtime % 60
+                parts.append(m > 0 ? "\(h)h \(m)m" : "\(h)h")
+            } else {
+                parts.append("\(runtime) min")
+            }
+        } else if detail.mediaType == .tv, let seasons = detail.numberOfSeasons {
+            parts.append(seasons == 1 ? "1 temporada" : "\(seasons) temporadas")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func seasonSubtitle(_ season: SeasonInfo) -> String {
+        let epText = season.episodeCount > 0
+            ? (season.episodeCount == 1 ? "1 episodio" : "\(season.episodeCount) episodios")
+            : "Episodios por confirmar"
+        if let air = season.airDate, air.count >= 4 {
+            return "\(epText) · \(air.prefix(4))"
+        }
+        return epText
+    }
+
+    private func loadDetail() async {
+        guard let client = settings.makeAPIClient() else {
+            errorMessage = APIError.invalidServerURL.localizedDescription
+            isLoading = false
+            return
+        }
+
+        isLoading = true
+        errorMessage = nil
+
+        do {
+            let loaded = try await client.getMediaDetail(type: mediaType, id: mediaId)
+            detail = loaded
+            if loaded.mediaType == .tv {
+                selectedSeasons = Set(loaded.seasons.filter(\.requestable).map(\.seasonNumber))
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+
+        isLoading = false
+    }
+
+    private func submitRequest(_ detail: MediaDetailResponse) async {
+        guard let client = settings.makeAPIClient() else {
+            toast.show(APIError.invalidServerURL.localizedDescription, style: .error)
+            return
+        }
+
+        let seasonsArg: [Int]? = detail.mediaType == .tv ? selectedSeasons.sorted() : nil
+        if detail.mediaType == .tv && (seasonsArg?.isEmpty ?? true) {
+            toast.show("Selecciona al menos una temporada.", style: .warning)
+            return
+        }
+
+        isSubmitting = true
+        defer { isSubmitting = false }
+
+        let payload = MediaRequestPayload(
+            mediaType: detail.mediaType,
+            mediaId: detail.mediaId,
+            seasons: seasonsArg,
+            is4k: false
+        )
+
+        do {
+            let response = try await client.requestMedia(payload)
+            toast.show(response.message, style: .success)
+            onRequested()
+            await loadDetail()
+        } catch {
+            toast.show(error.localizedDescription, style: .error)
+        }
+    }
+}

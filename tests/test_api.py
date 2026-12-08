@@ -1,0 +1,380 @@
+"""Tests de integración y unitarios para StreamApp Media PWA (BFF)."""
+
+import asyncio
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from app.clients.base import ServiceUnavailableError
+from app.clients.qbittorrent_client import QBittorrentClient
+from app.config import Settings
+from app.main import create_app
+from app.services.downloads_service import (
+    extract_languages,
+    extract_quality,
+    format_bytes,
+    format_eta,
+    parse_arr_timeleft,
+)
+
+
+def _make_test_settings() -> Settings:
+    return Settings(
+        seerr_url="http://jellyseerr:5055",
+        seerr_api_key="seerr-test-key",
+        radarr_url="http://radarr:7878",
+        radarr_api_key="radarr-test-key",
+        sonarr_url="http://sonarr:8989",
+        sonarr_api_key="sonarr-test-key",
+        qbit_url="http://qbittorrent:8080",
+        qbit_username="admin",
+        qbit_password="secret",
+    )
+
+
+def test_formatting_and_parsers() -> None:
+    assert format_bytes(0) == "0 B"
+    assert format_bytes(1024 * 1024 * 5) == "5.0 MB"
+    assert format_eta(750) == "12m 30s"
+    assert format_eta(3900) == "1h 05m"
+    assert format_eta(8640000) == "∞"
+    assert parse_arr_timeleft("00:12:30") == 750
+    assert parse_arr_timeleft("1.02:00:00") == 93600
+
+    assert extract_languages({"languages": [{"name": "Spanish"}]}, "") == ["Spanish"]
+    assert extract_languages(
+        {"languages": []}, "Dune.Part.Two.2024.2160p.WEB-DL.Castellano.Dual.mkv"
+    ) == ["Dual", "Spanish"]
+    assert (
+        extract_quality(
+            {"quality": {"quality": {"name": "Bluray-2160p"}}},
+            "Ignored.Name.720p",
+        )
+        == "Bluray-2160p"
+    )
+    assert extract_quality(None, "Severance.S02E01.1080p.WEB-DL.H265") == "WEB-DL-1080p"
+
+
+def test_root_and_liveness() -> None:
+    app = create_app(_make_test_settings())
+    with TestClient(app) as client:
+        assert client.get("/api/health/live").json() == {"status": "ok"}
+
+        root = client.get("/")
+        assert root.status_code == 200
+        body = root.json()
+        assert body["health"] == "/api/health"
+        assert body["docs"] == "/api/docs"
+
+
+def test_search_detail_and_request_via_seerr() -> None:
+    app = create_app(_make_test_settings())
+    with TestClient(app) as client:
+        app.state.seerr_client.search = AsyncMock(
+            return_value={
+                "page": 1,
+                "totalPages": 1,
+                "totalResults": 3,
+                "results": [
+                    {
+                        "id": 693134,
+                        "mediaType": "movie",
+                        "title": "Dune: Parte Dos",
+                        "releaseDate": "2024-02-27",
+                        "posterPath": "/poster.jpg",
+                        "voteAverage": 8.34,
+                        "mediaInfo": {"status": 5},
+                    },
+                    {
+                        "id": 95396,
+                        "mediaType": "tv",
+                        "name": "Separación",
+                        "firstAirDate": "2022-02-18",
+                        "voteAverage": 8.4,
+                        "mediaInfo": {"status": 4},
+                    },
+                    {
+                        "id": 999,
+                        "mediaType": "person",
+                        "name": "Denis Villeneuve",
+                    },
+                ],
+            }
+        )
+
+        resp = client.get("/api/search", params={"query": "Dune"})
+        assert resp.status_code == 200
+        body = resp.json()
+        assert len(body["results"]) == 2
+        assert body["results"][0]["availability"] == "available"
+        assert body["results"][0]["year"] == "2024"
+        assert body["results"][1]["availability"] == "partially_available"
+
+        app.state.seerr_client.get_tv = AsyncMock(
+            return_value={
+                "id": 95396,
+                "name": "Separación",
+                "firstAirDate": "2022-02-18",
+                "overview": "Sinopsis de prueba",
+                "voteAverage": 8.4,
+                "numberOfSeasons": 2,
+                "genres": [{"name": "Drama"}, {"name": "Sci-Fi"}],
+                "seasons": [
+                    {"seasonNumber": 0, "name": "Especiales", "episodeCount": 2},
+                    {"seasonNumber": 1, "name": "Temporada 1", "episodeCount": 9},
+                    {"seasonNumber": 2, "name": "Temporada 2", "episodeCount": 10},
+                ],
+                "mediaInfo": {
+                    "status": 4,
+                    "seasons": [{"seasonNumber": 1, "status": 5}],
+                    "requests": [],
+                },
+            }
+        )
+
+        detail_resp = client.get("/api/media/tv/95396")
+        assert detail_resp.status_code == 200
+        detail = detail_resp.json()
+        assert len(detail["seasons"]) == 2
+        assert detail["seasons"][0]["availability"] == "available"
+        assert detail["seasons"][0]["requestable"] is False
+        assert detail["seasons"][1]["availability"] == "unavailable"
+        assert detail["seasons"][1]["requestable"] is True
+
+        app.state.seerr_client.create_request = AsyncMock(return_value={"id": 42, "status": 2})
+        req_resp = client.post(
+            "/api/request",
+            json={"media_type": "tv", "media_id": 95396, "seasons": [2]},
+        )
+        assert req_resp.status_code == 201
+        assert req_resp.json()["request_id"] == 42
+        app.state.seerr_client.create_request.assert_awaited_once_with(
+            media_type="tv",
+            media_id=95396,
+            seasons=[2],
+            is_4k=False,
+        )
+
+
+def test_downloads_aggregation_matching_and_resilience() -> None:
+    app = create_app(_make_test_settings())
+    with TestClient(app) as client:
+        app.state.radarr_client.get_queue = AsyncMock(
+            return_value=[
+                {
+                    "id": 101,
+                    "title": "Dune.Part.Two.2024.Bluray-2160p.Spanish.mkv",
+                    "downloadId": "ABCDEF123456",
+                    "status": "downloading",
+                    "trackedDownloadStatus": "warning",
+                    "trackedDownloadState": "downloading",
+                    "statusMessages": [
+                        {"title": "Import warning", "messages": ["El archivo requiere confirmación manual."]}
+                    ],
+                    "quality": {"quality": {"name": "Bluray-2160p"}},
+                    "languages": [{"name": "Spanish"}],
+                    "movie": {"title": "Dune: Part Two", "year": 2024},
+                    "size": 12000000000,
+                    "sizeleft": 6000000000,
+                }
+            ]
+        )
+
+        app.state.sonarr_client.get_queue = AsyncMock(
+            return_value=[
+                {
+                    "id": 201,
+                    "title": "Severance.S02.1080p.WEB-DL.Multi",
+                    "downloadId": "99887766AABB",
+                    "status": "downloading",
+                    "quality": {"quality": {"name": "WEBDL-1080p"}},
+                    "languages": [],
+                    "series": {"title": "Severance"},
+                    "episode": {"seasonNumber": 2, "episodeNumber": 1, "title": "Hello, Ms. Cobel"},
+                },
+                {
+                    "id": 202,
+                    "title": "Severance.S02.1080p.WEB-DL.Multi",
+                    "downloadId": "99887766AABB",
+                    "status": "downloading",
+                    "quality": {"quality": {"name": "WEBDL-1080p"}},
+                    "languages": [],
+                    "series": {"title": "Severance"},
+                    "episode": {"seasonNumber": 2, "episodeNumber": 2, "title": "Goodbye, Mrs. Selvig"},
+                },
+            ]
+        )
+
+        app.state.qbit_client.get_torrents = AsyncMock(
+            return_value=[
+                {
+                    "hash": "abcdef123456",
+                    "name": "Dune.Part.Two.2024.Bluray-2160p.Spanish.mkv",
+                    "state": "downloading",
+                    "progress": 0.5,
+                    "dlspeed": 10 * 1024 * 1024,
+                    "size": 12 * 1024**3,
+                    "completed": 6 * 1024**3,
+                    "eta": 620,
+                },
+                {
+                    "hash": "99887766aabb",
+                    "name": "Severance.S02.1080p.WEB-DL.Multi",
+                    "state": "downloading",
+                    "progress": 0.75,
+                    "dlspeed": 5 * 1024 * 1024,
+                    "size": 8 * 1024**3,
+                    "completed": 6 * 1024**3,
+                    "eta": 400,
+                },
+                {
+                    "hash": "orphanhash001",
+                    "name": "Ubuntu.24.04.ISO",
+                    "state": "downloading",
+                    "progress": 0.2,
+                    "dlspeed": 1024 * 1024,
+                    "size": 2 * 1024**3,
+                    "completed": 400 * 1024**2,
+                    "eta": 1800,
+                    "category": "misc",
+                },
+                {
+                    "hash": "seedinghash999",
+                    "name": "Completed.Torrent.1080p",
+                    "state": "stalledUP",
+                    "progress": 1.0,
+                    "dlspeed": 0,
+                    "size": 1024**3,
+                    "completed": 1024**3,
+                    "eta": 8640000,
+                },
+            ]
+        )
+
+        resp = client.get("/api/downloads")
+        assert resp.status_code == 200
+        payload = resp.json()
+        assert payload["summary"]["active_count"] == 3
+        assert payload["summary"]["warnings_count"] == 1
+        assert len(payload["items"]) == 3
+
+        by_source = {item["source"]: item for item in payload["items"]}
+        assert by_source["radarr"]["title"] == "Dune: Part Two (2024)"
+        assert by_source["radarr"]["quality"] == "Bluray-2160p"
+        assert by_source["radarr"]["has_alert"] is True
+        assert by_source["radarr"]["alert_messages"] == ["El archivo requiere confirmación manual."]
+
+        # Sonarr agrupa el season pack con mismo hash en una sola tarjeta
+        assert by_source["sonarr"]["id"] == "201,202"
+        assert by_source["sonarr"]["title"] == "Severance - S02 (E01–E02)"
+        assert by_source["sonarr"]["languages"] == ["Multi"]
+
+        # Torrent huérfano activo presente, seeding excluido por defecto
+        assert by_source["qbittorrent"]["id"] == "orphanhash001"
+        assert by_source["qbittorrent"]["can_blocklist"] is False
+
+        # Resiliencia: si Sonarr cae, Radarr y qBittorrent siguen respondiendo
+        app.state.sonarr_client.get_queue = AsyncMock(
+            side_effect=ServiceUnavailableError("sonarr", "Sonarr caído")
+        )
+        resilient_resp = client.get("/api/downloads")
+        assert resilient_resp.status_code == 200
+        services_map = {s["service"]: s for s in resilient_resp.json()["services"]}
+        assert services_map["sonarr"]["ok"] is False
+        assert services_map["radarr"]["ok"] is True
+
+
+def test_delete_downloads_endpoints() -> None:
+    app = create_app(_make_test_settings())
+    with TestClient(app) as client:
+        app.state.radarr_client.delete_queue_items = AsyncMock(return_value=None)
+        app.state.sonarr_client.delete_queue_items = AsyncMock(return_value=None)
+        app.state.qbit_client.delete_torrents = AsyncMock(return_value=None)
+
+        r1 = client.delete(
+            "/api/downloads/radarr/101",
+            params={"removeFromClient": "true", "blocklist": "true"},
+        )
+        assert r1.status_code == 200
+        app.state.radarr_client.delete_queue_items.assert_awaited_once_with(
+            [101], remove_from_client=True, blocklist=True
+        )
+
+        r2 = client.delete(
+            "/api/downloads/sonarr/201,202",
+            params={"removeFromClient": "false", "blocklist": "false"},
+        )
+        assert r2.status_code == 200
+        app.state.sonarr_client.delete_queue_items.assert_awaited_once_with(
+            [201, 202], remove_from_client=False, blocklist=False
+        )
+
+        r3 = client.delete(
+            "/api/downloads/qbittorrent/orphanhash001",
+            params={"removeFromClient": "true"},
+        )
+        assert r3.status_code == 200
+        app.state.qbit_client.delete_torrents.assert_awaited_once_with(
+            "orphanhash001", delete_files=True
+        )
+
+
+def test_qbittorrent_auto_relogin_on_403() -> None:
+    calls = {"login": 0, "info": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v2/auth/login":
+            calls["login"] += 1
+            return httpx.Response(200, text="Ok.")
+        if request.url.path == "/api/v2/torrents/info":
+            calls["info"] += 1
+            if calls["info"] == 1:
+                return httpx.Response(403, text="Forbidden")
+            return httpx.Response(200, json=[{"hash": "abc", "name": "Test"}])
+        return httpx.Response(404)
+
+    async def run() -> list[dict]:
+        client = QBittorrentClient(
+            base_url="http://qbittorrent:8080",
+            username="admin",
+            password="secret",
+        )
+        await client.aclose()
+        client._client = httpx.AsyncClient(
+            base_url="http://qbittorrent:8080",
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            return await client.get_torrents()
+        finally:
+            await client.aclose()
+
+    torrents = asyncio.run(run())
+    assert len(torrents) == 1
+    assert calls["login"] == 2
+    assert calls["info"] == 2
+
+
+def test_optional_app_token_auth() -> None:
+    protected_settings = _make_test_settings().model_copy(update={"app_token": "mi-token-secreto"})
+    app = create_app(protected_settings)
+    with TestClient(app) as client:
+        app.state.radarr_client.get_queue = AsyncMock(return_value=[])
+        app.state.sonarr_client.get_queue = AsyncMock(return_value=[])
+        app.state.qbit_client.get_torrents = AsyncMock(return_value=[])
+
+        # El liveness probe para Docker HEALTHCHECK siempre responde 200 sin token
+        assert client.get("/api/health/live").status_code == 200
+
+        # Sin cabecera o con token erróneo -> 401
+        assert client.get("/api/downloads").status_code == 401
+        assert client.get("/api/downloads", headers={"X-App-Token": "incorrecto"}).status_code == 401
+        assert client.get("/api/health").status_code == 401
+
+        # Con cabecera X-App-Token correcta -> 200
+        ok_resp = client.get("/api/downloads", headers={"X-App-Token": "mi-token-secreto"})
+        assert ok_resp.status_code == 200
+        assert ok_resp.json()["items"] == []
+

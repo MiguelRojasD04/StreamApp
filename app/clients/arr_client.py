@@ -1,0 +1,188 @@
+"""Cliente asíncrono reutilizable para las APIs v3 de Radarr y Sonarr."""
+
+import time
+from typing import Any, Literal, Optional
+import httpx
+
+from app.clients.base import (
+    ServiceAuthError,
+    ServiceClientError,
+    ServiceNotConfiguredError,
+    ServiceNotFoundError,
+    ServiceUnavailableError,
+    build_timeout,
+    extract_error_detail,
+)
+
+
+class ArrClient:
+    """Cliente para consultar y gestionar colas en Radarr y Sonarr v3."""
+
+    def __init__(
+        self,
+        service_name: Literal["radarr", "sonarr"],
+        base_url: str,
+        api_key: str,
+        timeout_seconds: float = 8.0,
+    ) -> None:
+        self.service_name = service_name
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key
+        self._client = httpx.AsyncClient(
+            base_url=self.base_url,
+            timeout=build_timeout(timeout_seconds),
+            headers={"Accept": "application/json"},
+        )
+
+    @property
+    def is_configured(self) -> bool:
+        return bool(self.base_url and self.api_key)
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
+    def _headers(self) -> dict[str, str]:
+        return {
+            "X-Api-Key": self.api_key,
+            "Accept": "application/json",
+        }
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Optional[dict[str, Any]] = None,
+        json: Optional[dict[str, Any]] = None,
+    ) -> Any:
+        if not self.is_configured:
+            env_prefix = self.service_name.upper()
+            raise ServiceNotConfiguredError(
+                self.service_name,
+                f"{self.service_name.capitalize()} no está configurado (falta {env_prefix}_URL o {env_prefix}_API_KEY).",
+            )
+
+        try:
+            response = await self._client.request(
+                method,
+                path,
+                params=params,
+                json=json,
+                headers=self._headers(),
+            )
+        except httpx.TimeoutException as exc:
+            raise ServiceUnavailableError(
+                self.service_name,
+                f"Tiempo de espera agotado al conectar con {self.service_name.capitalize()}.",
+            ) from exc
+        except httpx.RequestError as exc:
+            raise ServiceUnavailableError(
+                self.service_name,
+                f"No se pudo conectar con {self.service_name.capitalize()}: {exc}",
+            ) from exc
+
+        if response.status_code in (401, 403):
+            raise ServiceAuthError(
+                self.service_name,
+                f"API Key de {self.service_name.capitalize()} inválida o rechazada.",
+                status_code=response.status_code,
+            )
+        if response.status_code == 404:
+            raise ServiceNotFoundError(
+                self.service_name,
+                f"Elemento no encontrado en {self.service_name.capitalize()}.",
+                status_code=404,
+            )
+        if response.status_code >= 400:
+            raise ServiceClientError(
+                self.service_name,
+                f"Error de {self.service_name.capitalize()} ({response.status_code}): {extract_error_detail(response)}",
+                status_code=response.status_code,
+            )
+
+        if not response.content:
+            return {}
+        return response.json()
+
+    async def get_queue(self, page_size: int = 200) -> list[dict[str, Any]]:
+        """Obtiene todos los registros activos en la cola de Radarr o Sonarr."""
+        params: dict[str, Any] = {
+            "page": 1,
+            "pageSize": page_size,
+        }
+        if self.service_name == "radarr":
+            params["includeMovie"] = "true"
+            params["includeUnknownMovieItems"] = "true"
+        else:
+            params["includeEpisode"] = "true"
+            params["includeSeries"] = "true"
+            params["includeUnknownSeriesItems"] = "true"
+
+        data = await self._request("GET", "/api/v3/queue", params=params)
+        if isinstance(data, dict) and isinstance(data.get("records"), list):
+            return data["records"]
+        if isinstance(data, list):
+            return data
+        return []
+
+    async def delete_queue_item(
+        self,
+        queue_id: int,
+        *,
+        remove_from_client: bool = True,
+        blocklist: bool = False,
+    ) -> None:
+        """Elimina un único elemento de la cola de Radarr/Sonarr."""
+        params = {
+            "removeFromClient": "true" if remove_from_client else "false",
+            "blocklist": "true" if blocklist else "false",
+        }
+        await self._request("DELETE", f"/api/v3/queue/{queue_id}", params=params)
+
+    async def delete_queue_items(
+        self,
+        queue_ids: list[int],
+        *,
+        remove_from_client: bool = True,
+        blocklist: bool = False,
+    ) -> None:
+        """Elimina uno o varios elementos de la cola (útil para packs de temporada)."""
+        if not queue_ids:
+            return
+        if len(queue_ids) == 1:
+            await self.delete_queue_item(
+                queue_ids[0],
+                remove_from_client=remove_from_client,
+                blocklist=blocklist,
+            )
+            return
+
+        params = {
+            "removeFromClient": "true" if remove_from_client else "false",
+            "blocklist": "true" if blocklist else "false",
+        }
+        try:
+            await self._request(
+                "DELETE",
+                "/api/v3/queue/bulk",
+                params=params,
+                json={"ids": queue_ids},
+            )
+        except ServiceClientError:
+            # Fallback por si la instancia no soporta bulk delete con cuerpo JSON
+            for qid in queue_ids:
+                await self.delete_queue_item(
+                    qid,
+                    remove_from_client=remove_from_client,
+                    blocklist=blocklist,
+                )
+
+    async def health_check(self) -> dict[str, Any]:
+        """Comprueba conectividad y versión del servicio *arr."""
+        started = time.perf_counter()
+        data = await self._request("GET", "/api/v3/system/status")
+        latency_ms = round((time.perf_counter() - started) * 1000, 1)
+        return {
+            "version": data.get("version") if isinstance(data, dict) else None,
+            "latency_ms": latency_ms,
+        }

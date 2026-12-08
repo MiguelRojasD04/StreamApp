@@ -1,0 +1,29 @@
+# ==============================================================================
+# Bloque listo para pegar dentro de `services:` en `/opt/media-stack/docker-compose.yml`
+# Usa directamente la red por defecto del compose junto a jellyseerr, radarr,
+# sonarr y qbittorrent.
+# ==============================================================================
+
+  streamapp-bff:
+    build:
+      context: /opt/media-stack/streamapp
+      dockerfile: Dockerfile
+    container_name: streamapp-bff
+    restart: unless-stopped
+    ports:
+      - "8090:8090"
+    env_file:
+      - /opt/media-stack/streamapp/.env
+    environment:
+      - TZ=Europe/Madrid
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/api/health/live', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"

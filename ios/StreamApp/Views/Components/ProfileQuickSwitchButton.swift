@@ -24,21 +24,47 @@ struct ProfileQuickSwitchButton: View {
                 toast.show("Configura primero tu URL de Tailscale en Ajustes.", style: .warning)
             }
         } label: {
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(tint)
-                    .frame(width: 6, height: 6)
-                Image(systemName: settings.activeProfile.systemImage)
-                    .font(.system(size: 11, weight: .semibold))
-                Text(settings.activeProfile.shortLabel)
-                    .font(.system(size: 12, weight: .semibold, design: .rounded))
-            }
-            .foregroundStyle(.white.opacity(0.96))
-            .padding(.horizontal, 11)
-            .padding(.vertical, 6)
-            .liquidGlassCapsule(tint: tint, interactive: true)
+            buttonLabel
         }
-        .buttonStyle(AppleScaleButtonStyle(pressedScale: 0.94))
         .accessibilityLabel("Cambiar entre perfil Casa (LAN) y Fuera (Tailscale)")
+    }
+
+    @ViewBuilder
+    private var buttonLabel: some View {
+        let content = HStack(spacing: 5) {
+            Circle()
+                .fill(tint)
+                .frame(width: 6.5, height: 6.5)
+            Image(systemName: settings.activeProfile.systemImage)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(tint)
+            Text(settings.activeProfile.shortLabel)
+                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+
+        // En iOS 26/27, el ToolbarItem ya envuelve el botón en una cápsula Liquid Glass nativa;
+        // evitar envolverlo de nuevo elimina la doble burbuja y evita recortar el texto.
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            content
+                .padding(.horizontal, 4)
+        } else {
+            legacyCapsule(content)
+        }
+        #else
+        legacyCapsule(content)
+        #endif
+    }
+
+    @ViewBuilder
+    private func legacyCapsule<V: View>(_ content: V) -> some View {
+        content
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(tint.opacity(0.4), lineWidth: 0.7))
     }
 }

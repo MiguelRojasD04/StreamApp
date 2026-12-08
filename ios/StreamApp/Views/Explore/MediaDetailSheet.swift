@@ -48,16 +48,7 @@ struct MediaDetailSheet: View {
             .background(Color.black)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        Haptics.light()
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(.white.opacity(0.92))
-                            .frame(width: 32, height: 32)
-                            .liquidGlassCircle(interactive: true)
-                    }
+                    closeToolbarButton
                 }
             }
             .toolbarBackground(.hidden, for: .navigationBar)
@@ -70,24 +61,58 @@ struct MediaDetailSheet: View {
     }
 
     @ViewBuilder
+    private var closeToolbarButton: some View {
+        // En iOS 26/27 el ToolbarItem ya envuelve el botón en su círculo Liquid Glass nativo
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            Button {
+                Haptics.light()
+                dismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 14, weight: .semibold))
+            }
+        } else {
+            legacyCloseButton
+        }
+        #else
+        legacyCloseButton
+        #endif
+    }
+
+    private var legacyCloseButton: some View {
+        Button {
+            Haptics.light()
+            dismiss()
+        } label: {
+            Image(systemName: "xmark")
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(.white.opacity(0.92))
+                .frame(width: 30, height: 30)
+                .background(.ultraThinMaterial, in: Circle())
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6))
+        }
+    }
+
+    @ViewBuilder
     private func detailScrollContent(_ detail: MediaDetailResponse) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                // Hero Backdrop + Póster estilo Apple TV+
+            VStack(alignment: .leading, spacing: 20) {
+                // Hero Backdrop estrictamente acotado al ancho de pantalla (cero desbordamiento horizontal)
                 ZStack(alignment: .bottomLeading) {
                     backdropHeader(detail)
 
-                    HStack(alignment: .bottom, spacing: 15) {
+                    HStack(alignment: .bottom, spacing: 14) {
                         AsyncPosterView(urlString: detail.posterUrl, mediaType: detail.mediaType)
-                            .frame(width: 102, height: 152)
-                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .frame(width: 92, height: 138)
+                            .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                RoundedRectangle(cornerRadius: 15, style: .continuous)
                                     .strokeBorder(AppleTheme.specularBorder, lineWidth: 0.9)
                             )
-                            .shadow(color: .black.opacity(0.65), radius: 16, y: 8)
+                            .shadow(color: .black.opacity(0.65), radius: 14, y: 6)
 
-                        VStack(alignment: .leading, spacing: 7) {
+                        VStack(alignment: .leading, spacing: 6) {
                             MediaStatusPill(
                                 availability: detail.availability,
                                 label: detail.availabilityLabel
@@ -97,16 +122,19 @@ struct MediaDetailSheet: View {
                                 .font(.system(.title2, design: .default).weight(.bold))
                                 .foregroundStyle(.white)
                                 .lineLimit(3)
+                                .fixedSize(horizontal: false, vertical: true)
 
                             HStack(spacing: 6) {
                                 Text(metadataSummary(detail))
                                     .font(.system(.caption, design: .rounded).weight(.medium))
-                                    .foregroundStyle(.white.opacity(0.72))
+                                    .foregroundStyle(.white.opacity(0.75))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
 
                                 if let rating = detail.rating {
                                     HStack(spacing: 3) {
                                         Image(systemName: "star.fill")
-                                            .font(.system(size: 10, weight: .bold))
+                                            .font(.system(size: 9.5, weight: .bold))
                                             .foregroundStyle(.yellow)
                                         Text(String(format: "%.1f", rating))
                                             .font(.system(.caption, design: .rounded).weight(.bold))
@@ -116,16 +144,18 @@ struct MediaDetailSheet: View {
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
                                     .background(Color.yellow.opacity(0.14), in: Capsule())
+                                    .fixedSize()
                                 }
                             }
                         }
-                        .padding(.bottom, 4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.bottom, 2)
                     }
                     .padding(.horizontal, 16)
-                    .padding(.bottom, 4)
+                    .padding(.bottom, 6)
                 }
 
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 18) {
                     // Géneros
                     if !detail.genres.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -152,7 +182,7 @@ struct MediaDetailSheet: View {
                             .foregroundStyle(.white.opacity(0.65))
                     }
 
-                    // Sinopsis
+                    // Sinopsis con ajuste de línea limpio
                     VStack(alignment: .leading, spacing: 7) {
                         Text("Sinopsis")
                             .appleSectionHeader()
@@ -160,6 +190,7 @@ struct MediaDetailSheet: View {
                             .font(.system(.subheadline, design: .default))
                             .foregroundStyle(.white.opacity(0.86))
                             .lineSpacing(4)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
 
                     // Selector interactivo de temporadas para series
@@ -168,11 +199,11 @@ struct MediaDetailSheet: View {
                     }
                 }
                 .padding(.horizontal, 16)
-                .padding(.bottom, 24)
+                .padding(.bottom, 28)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .ignoresSafeArea(edges: .top)
-        // Barra inferior fija translúcida estilo App Store / Apple TV+ (siempre visible al alcance del pulgar)
         .safeAreaInset(edge: .bottom) {
             stickyActionDock(detail)
         }
@@ -180,36 +211,41 @@ struct MediaDetailSheet: View {
 
     @ViewBuilder
     private func backdropHeader(_ detail: MediaDetailResponse) -> some View {
-        ZStack {
-            LinearGradient(
-                colors: [AppleTheme.blue.opacity(0.32), Color(white: 0.08), .black],
-                startPoint: .topLeading,
-                endPoint: .bottom
-            )
+        // Color.clear impide que `.scaledToFill()` ensanche el ScrollView en iPhone 13 / SE / Pro
+        Color.clear
+            .frame(height: 248)
+            .overlay {
+                ZStack {
+                    LinearGradient(
+                        colors: [AppleTheme.blue.opacity(0.32), Color(white: 0.08), .black],
+                        startPoint: .topLeading,
+                        endPoint: .bottom
+                    )
 
-            if let backdrop = detail.backdropUrl ?? detail.posterUrl, let url = URL(string: backdrop) {
-                AsyncImage(url: url, transaction: Transaction(animation: .easeInOut(duration: 0.25))) { phase in
-                    if case .success(let image) = phase {
-                        image
-                            .resizable()
-                            .scaledToFill()
+                    if let backdrop = detail.backdropUrl ?? detail.posterUrl, let url = URL(string: backdrop) {
+                        AsyncImage(url: url, transaction: Transaction(animation: .easeInOut(duration: 0.25))) { phase in
+                            if case .success(let image) = phase {
+                                image
+                                    .resizable()
+                                    .scaledToFill()
+                            }
+                        }
                     }
                 }
             }
-
-            LinearGradient(
-                stops: [
-                    .init(color: .black.opacity(0.18), location: 0.0),
-                    .init(color: .black.opacity(0.42), location: 0.45),
-                    .init(color: .black.opacity(0.88), location: 0.82),
-                    .init(color: .black, location: 1.0),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        }
-        .frame(height: 276)
-        .clipped()
+            .overlay {
+                LinearGradient(
+                    stops: [
+                        .init(color: .black.opacity(0.20), location: 0.0),
+                        .init(color: .black.opacity(0.45), location: 0.45),
+                        .init(color: .black.opacity(0.90), location: 0.82),
+                        .init(color: .black, location: 1.0),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
+            .clipped()
     }
 
     @ViewBuilder
@@ -221,7 +257,7 @@ struct MediaDetailSheet: View {
             HStack {
                 Text("Temporadas")
                     .appleSectionHeader()
-                Spacer()
+                Spacer(minLength: 8)
                 if !requestableSeasons.isEmpty {
                     Button(allSelected ? "Deseleccionar todas" : "Seleccionar todas") {
                         Haptics.selection()
@@ -235,6 +271,8 @@ struct MediaDetailSheet: View {
                     }
                     .font(.system(.caption, design: .rounded).weight(.semibold))
                     .foregroundStyle(AppleTheme.blue)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                 }
             }
 
@@ -270,12 +308,14 @@ struct MediaDetailSheet: View {
                                 Text(season.name)
                                     .font(.system(.subheadline, design: .default).weight(.semibold))
                                     .foregroundStyle(.white)
+                                    .lineLimit(1)
                                 Text(seasonSubtitle(season))
                                     .font(.system(.caption, design: .rounded))
                                     .foregroundStyle(.secondary)
+                                    .lineLimit(1)
                             }
 
-                            Spacer()
+                            Spacer(minLength: 6)
 
                             MediaStatusPill(
                                 availability: season.availability,
@@ -303,7 +343,6 @@ struct MediaDetailSheet: View {
 
     @ViewBuilder
     private func stickyActionDock(_ detail: MediaDetailResponse) -> some View {
-        // Cápsula flotante Liquid Glass (sin barra pesada de borde a borde, al estilo iOS 26/27)
         Group {
             if detail.mediaType == .movie {
                 movieDockAction(detail)
@@ -312,8 +351,16 @@ struct MediaDetailSheet: View {
             }
         }
         .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 10)
+        .padding(.top, 10)
+        .padding(.bottom, 12)
+        .background(
+            LinearGradient(
+                colors: [.black.opacity(0), .black.opacity(0.78), .black],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea(edges: .bottom)
+        )
     }
 
     @ViewBuilder

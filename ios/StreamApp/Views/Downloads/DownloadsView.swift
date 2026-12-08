@@ -8,7 +8,7 @@ struct DownloadsView: View {
     var body: some View {
         NavigationStack {
             List {
-                // Cabecera Bento de telemetría estilo Apple Activity / Weather
+                // Cabecera Bento de telemetría con altura perfectamente alineada
                 Section {
                     bentoTelemetryHeader
                         .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 10, trailing: 16))
@@ -44,7 +44,7 @@ struct DownloadsView: View {
                     }
                 }
 
-                // Lista de descargas o estado vacío
+                // Lista de descargas o estado vacío estilizado
                 if downloadsVM.isLoading && downloadsVM.items.isEmpty {
                     Section {
                         ForEach(0..<3, id: \.self) { _ in
@@ -59,14 +59,10 @@ struct DownloadsView: View {
                     }
                 } else if downloadsVM.items.isEmpty {
                     Section {
-                        ContentUnavailableView(
-                            "Sin descargas activas",
-                            systemImage: "arrow.down.circle",
-                            description: Text("Cuando solicites una película o serie aparecerá aquí con su progreso en tiempo real.")
-                        )
-                        .padding(.top, 32)
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
+                        emptyDownloadsView
+                            .listRowInsets(EdgeInsets(top: 32, leading: 24, bottom: 24, trailing: 24))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
                     }
                 } else {
                     Section {
@@ -145,7 +141,7 @@ struct DownloadsView: View {
 
     private var bentoTelemetryHeader: some View {
         HStack(spacing: 12) {
-            // Tarjeta principal de velocidad en vivo
+            // Tarjeta principal igualada a la altura exacta de la columna derecha
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 5) {
                     Image(systemName: "arrow.down.circle.fill")
@@ -155,25 +151,31 @@ struct DownloadsView: View {
                         .font(.system(size: 10, weight: .bold, design: .rounded))
                         .tracking(0.6)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
 
+                Spacer(minLength: 4)
+
                 Text(downloadsVM.summary.totalSpeedHuman)
-                    .font(.system(size: 28, weight: .bold, design: .rounded))
+                    .font(.system(size: 30, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(
                         downloadsVM.summary.totalSpeedBps > 0
                             ? AnyShapeStyle(LinearGradient(colors: [.white, AppleTheme.cyan], startPoint: .leading, endPoint: .trailing))
-                            : AnyShapeStyle(Color.white.opacity(0.65))
+                            : AnyShapeStyle(Color.white.opacity(0.85))
                     )
                     .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                    .minimumScaleFactor(0.72)
+
+                Spacer(minLength: 4)
 
                 Text(downloadsVM.summary.totalSpeedBps > 0 ? "Descargando vía qBittorrent" : "En espera de transferencia")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
             .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .appleCard(cornerRadius: 22)
 
             // Columna derecha: Activas + Avisos
@@ -186,17 +188,18 @@ struct DownloadsView: View {
                 miniStatTile(
                     label: "Avisos",
                     value: "\(downloadsVM.summary.warningsCount)",
-                    tint: downloadsVM.summary.warningsCount > 0 ? AppleTheme.orange : .white.opacity(0.65)
+                    tint: downloadsVM.summary.warningsCount > 0 ? AppleTheme.orange : .white.opacity(0.75)
                 )
             }
             .frame(width: 96)
         }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func miniStatTile(label: String, value: String, tint: Color) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label)
-                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                 .foregroundStyle(.secondary)
             Text(value)
                 .font(.system(.title3, design: .rounded).weight(.bold))
@@ -204,9 +207,38 @@ struct DownloadsView: View {
                 .foregroundStyle(tint)
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 8.5)
+        .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .appleCard(cornerRadius: 16)
+    }
+
+    private var emptyDownloadsView: some View {
+        VStack(spacing: 14) {
+            ZStack {
+                Circle()
+                    .fill(AppleTheme.cyan.opacity(0.12))
+                    .frame(width: 68, height: 68)
+                    .overlay(
+                        Circle().strokeBorder(AppleTheme.cyan.opacity(0.25), lineWidth: 0.8)
+                    )
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 30, weight: .semibold))
+                    .foregroundStyle(AppleTheme.cyan)
+            }
+
+            VStack(spacing: 6) {
+                Text("Sin descargas activas")
+                    .font(.system(.headline, design: .default).weight(.bold))
+                    .foregroundStyle(.white)
+                Text("Cuando solicites una película o serie aparecerá aquí con su progreso en tiempo real.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .lineSpacing(2)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 28)
     }
 
     private var liveStatusBar: some View {
@@ -228,7 +260,7 @@ struct DownloadsView: View {
                 }
             }
 
-            Spacer()
+            Spacer(minLength: 8)
 
             Button {
                 Haptics.selection()

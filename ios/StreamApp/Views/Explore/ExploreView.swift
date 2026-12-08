@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ExploreView: View {
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var exploreVM: ExploreViewModel
     @EnvironmentObject private var downloadsVM: DownloadsViewModel
@@ -8,9 +9,16 @@ struct ExploreView: View {
 
     @State private var selectedItem: MediaSearchItem?
 
-    private let columns = [
-        GridItem(.adaptive(minimum: 155), spacing: 14)
-    ]
+    /// 2 columnas flexibles exactas en cualquier iPhone (SE 375pt → Pro Max 440pt); adaptativo en iPad.
+    private var columns: [GridItem] {
+        if horizontalSizeClass == .regular {
+            return [GridItem(.adaptive(minimum: 165), spacing: 16)]
+        }
+        return [
+            GridItem(.flexible(), spacing: 12),
+            GridItem(.flexible(), spacing: 12),
+        ]
+    }
 
     private var showHeroSpotlight: Bool {
         exploreVM.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -25,7 +33,7 @@ struct ExploreView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 16) {
                     // Filtros segmentados nativos
                     Picker("Tipo", selection: $exploreVM.selectedFilter) {
                         ForEach(MediaFilter.allCases) { filter in
@@ -56,7 +64,7 @@ struct ExploreView: View {
                         )
                         .padding(.top, 42)
                     } else {
-                        // Hero Spotlight estilo Apple TV+ cuando estamos en Tendencias
+                        // Hero Spotlight estilo Apple TV+ (ancho estrictamente acotado a la pantalla)
                         if showHeroSpotlight, let hero = exploreVM.filteredItems.first {
                             Button {
                                 Haptics.light()
@@ -67,18 +75,21 @@ struct ExploreView: View {
                             .buttonStyle(AppleScaleButtonStyle(pressedScale: 0.975))
                         }
 
-                        // Cabecera de cuadrícula
+                        // Cabecera y cuadrícula de resultados
                         if !gridItems.isEmpty {
                             HStack(alignment: .firstTextBaseline) {
                                 Text(showHeroSpotlight ? "Más en tendencias" : exploreVM.sectionTitle)
                                     .appleSectionHeader()
-                                Spacer()
+                                    .lineLimit(1)
+                                Spacer(minLength: 8)
                                 Text("\(exploreVM.filteredItems.count) títulos")
                                     .font(.system(.caption, design: .rounded).weight(.medium))
                                     .foregroundStyle(.tertiary)
+                                    .fixedSize()
                             }
+                            .padding(.top, 2)
 
-                            LazyVGrid(columns: columns, spacing: 14) {
+                            LazyVGrid(columns: columns, spacing: 12) {
                                 ForEach(gridItems) { item in
                                     Button {
                                         Haptics.light()
@@ -93,8 +104,8 @@ struct ExploreView: View {
                     }
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 24)
+                .padding(.top, 6)
+                .padding(.bottom, 28)
             }
             .background(AppleTheme.ambientBackdrop(tint: AppleTheme.blue))
             .navigationTitle("Explorar")
@@ -144,109 +155,116 @@ struct ExploreView: View {
 
     @ViewBuilder
     private func heroSpotlightCard(_ item: MediaSearchItem) -> some View {
-        ZStack(alignment: .bottomLeading) {
-            ZStack {
+        // Color.clear.frame(height: 220) bloquea el ancho al 100% del contenedor sin desbordarse nunca
+        Color.clear
+            .frame(height: 220)
+            .overlay {
+                ZStack {
+                    LinearGradient(
+                        colors: [AppleTheme.indigo.opacity(0.45), Color(white: 0.10), .black],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    if let bg = item.backdropUrl ?? item.posterUrl, let url = URL(string: bg) {
+                        AsyncImage(url: url, transaction: Transaction(animation: .easeInOut(duration: 0.25))) { phase in
+                            if case .success(let image) = phase {
+                                image
+                                    .resizable()
+                                    .scaledToFill()
+                            }
+                        }
+                    }
+                }
+            }
+            .overlay {
                 LinearGradient(
-                    colors: [AppleTheme.indigo.opacity(0.45), Color(white: 0.10), .black],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
+                    stops: [
+                        .init(color: .black.opacity(0.22), location: 0.0),
+                        .init(color: .black.opacity(0.45), location: 0.45),
+                        .init(color: .black.opacity(0.94), location: 1.0),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
                 )
-                if let bg = item.backdropUrl ?? item.posterUrl, let url = URL(string: bg) {
-                    AsyncImage(url: url, transaction: Transaction(animation: .easeInOut(duration: 0.25))) { phase in
-                        if case .success(let image) = phase {
-                            image
-                                .resizable()
-                                .scaledToFill()
+            }
+            .overlay(alignment: .bottomLeading) {
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(spacing: 6) {
+                        Text("DESTACADO")
+                            .font(.system(size: 10, weight: .bold, design: .rounded))
+                            .tracking(0.8)
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
+                            .background(.ultraThinMaterial, in: Capsule())
+
+                        MediaStatusPill(
+                            availability: item.availability,
+                            label: item.availabilityLabel
+                        )
+
+                        Spacer(minLength: 4)
+
+                        if let rating = item.rating {
+                            HStack(spacing: 3) {
+                                Image(systemName: "star.fill")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(.yellow)
+                                Text(String(format: "%.1f", rating))
+                                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.white)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
+                            .background(.ultraThinMaterial, in: Capsule())
                         }
                     }
-                }
-            }
-            .frame(height: 228)
-            .clipped()
 
-            LinearGradient(
-                colors: [.black.opacity(0.15), .black.opacity(0.45), .black.opacity(0.94)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+                    Spacer(minLength: 0)
 
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    Text("DESTACADO")
-                        .font(.system(size: 10, weight: .bold, design: .rounded))
-                        .tracking(0.8)
+                    Text(item.title)
+                        .font(.system(.title3, design: .default).weight(.bold))
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3.5)
-                        .background(.ultraThinMaterial, in: Capsule())
-
-                    MediaStatusPill(
-                        availability: item.availability,
-                        label: item.availabilityLabel
-                    )
-
-                    Spacer()
-
-                    if let rating = item.rating {
-                        HStack(spacing: 3) {
-                            Image(systemName: "star.fill")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(.yellow)
-                            Text(String(format: "%.1f", rating))
-                                .font(.system(size: 11.5, weight: .bold, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundStyle(.white)
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3.5)
-                        .background(.ultraThinMaterial, in: Capsule())
-                    }
-                }
-
-                Spacer()
-
-                Text(item.title)
-                    .font(.system(.title2, design: .default).weight(.bold))
-                    .foregroundStyle(.white)
-                    .lineLimit(2)
-
-                if !item.overview.isEmpty {
-                    Text(item.overview)
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.76))
                         .lineLimit(2)
-                }
 
-                HStack(spacing: 8) {
-                    Text([item.mediaType.displayLabel, item.year].compactMap { $0 }.joined(separator: " · "))
-                        .font(.system(.caption, design: .rounded).weight(.medium))
-                        .foregroundStyle(.white.opacity(0.68))
-
-                    Spacer()
-
-                    HStack(spacing: 4) {
-                        Image(systemName: item.availability == .unavailable ? "plus.circle.fill" : "info.circle.fill")
-                        Text(item.availability == .unavailable ? "Solicitar" : "Ver detalle")
+                    if !item.overview.isEmpty {
+                        Text(item.overview)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.76))
+                            .lineLimit(2)
                     }
-                    .font(.system(.caption, design: .rounded).weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(
-                        item.availability == .unavailable ? AnyShapeStyle(AppleTheme.blue) : AnyShapeStyle(.ultraThinMaterial),
-                        in: Capsule()
-                    )
+
+                    HStack(spacing: 8) {
+                        Text([item.mediaType.displayLabel, item.year].compactMap { $0 }.joined(separator: " · "))
+                            .font(.system(.caption, design: .rounded).weight(.medium))
+                            .foregroundStyle(.white.opacity(0.72))
+
+                        Spacer(minLength: 6)
+
+                        HStack(spacing: 4) {
+                            Image(systemName: item.availability == .unavailable ? "plus.circle.fill" : "info.circle.fill")
+                            Text(item.availability == .unavailable ? "Solicitar" : "Ver detalle")
+                        }
+                        .font(.system(.caption, design: .rounded).weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(
+                            item.availability == .unavailable ? AnyShapeStyle(AppleTheme.blue) : AnyShapeStyle(.ultraThinMaterial),
+                            in: Capsule()
+                        )
+                    }
+                    .padding(.top, 2)
                 }
+                .padding(14)
             }
-            .padding(16)
-        }
-        .frame(height: 228)
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .strokeBorder(AppleTheme.specularBorder, lineWidth: 0.85)
-        )
-        .shadow(color: .black.opacity(0.5), radius: 18, y: 10)
+            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .strokeBorder(AppleTheme.specularBorder, lineWidth: 0.85)
+            )
+            .shadow(color: .black.opacity(0.48), radius: 16, y: 8)
     }
 
     private func errorBanner(_ error: String) -> some View {
@@ -270,15 +288,15 @@ struct ExploreView: View {
     }
 
     private var loadingSkeletons: some View {
-        VStack(spacing: 16) {
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
+        VStack(spacing: 14) {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .fill(AppleTheme.surface)
                 .frame(height: 220)
                 .redacted(reason: .placeholder)
 
-            LazyVGrid(columns: columns, spacing: 14) {
+            LazyVGrid(columns: columns, spacing: 12) {
                 ForEach(0..<4, id: \.self) { _ in
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
                         .fill(AppleTheme.surface)
                         .aspectRatio(2.0 / 3.4, contentMode: .fit)
                         .redacted(reason: .placeholder)

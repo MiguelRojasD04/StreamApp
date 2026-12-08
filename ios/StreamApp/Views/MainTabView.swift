@@ -39,14 +39,24 @@ struct MainTabView: View {
             .liquidTabBarMinimizeOnScroll()
 
             if let message = toast.current {
-                ToastBannerView(message: message)
-                    .padding(.top, 8)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .zIndex(100)
+                ToastBannerView(
+                    message: message,
+                    onDismiss: { toast.dismiss() },
+                    onAction: message.actionTitle != nil ? { toast.triggerAction(for: message) } : nil
+                )
+                .padding(.top, 8)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .zIndex(100)
             }
         }
         .onAppear {
             syncPolling()
+        }
+        .onChange(of: toast.pendingNavigationTab) { _, target in
+            if let target {
+                selectedTab = target
+                toast.pendingNavigationTab = nil
+            }
         }
         .onChange(of: selectedTab) { _, _ in
             Haptics.selection()

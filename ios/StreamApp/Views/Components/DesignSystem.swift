@@ -151,12 +151,12 @@ struct LiquidGlassCircleModifier: ViewModifier {
     }
 }
 
-/// Minimización nativa de la barra de pestañas Liquid Glass al hacer scroll (iOS 26 / iOS 27+).
+/// Mantiene la barra de pestañas Liquid Glass siempre expandida y legible al hacer scroll (iOS 26 / iOS 27+).
 struct LiquidTabBarBehaviorModifier: ViewModifier {
     func body(content: Content) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            content.tabBarMinimizeBehavior(.onScrollDown)
+            content.tabBarMinimizeBehavior(.never)
         } else {
             content
         }

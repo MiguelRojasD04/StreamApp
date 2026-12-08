@@ -21,7 +21,12 @@ struct ProfileQuickSwitchButton: View {
                     await downloadsVM.refresh(client: client, includeSeeding: settings.includeSeeding)
                 }
             } else {
-                toast.show("Configura primero tu URL de Tailscale en Ajustes.", style: .warning)
+                toast.show(
+                    "Configura primero tu URL de Tailscale.",
+                    style: .warning,
+                    actionTitle: "Ajustes",
+                    actionTag: "settings"
+                )
             }
         } label: {
             buttonLabel

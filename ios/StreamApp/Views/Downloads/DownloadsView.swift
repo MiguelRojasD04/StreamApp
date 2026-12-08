@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 struct DownloadsView: View {
     @EnvironmentObject private var settings: AppSettings
@@ -82,6 +85,24 @@ struct DownloadsView: View {
                                     downloadsVM.pendingDeleteItem = item
                                 } label: {
                                     Label("Cancelar", systemImage: "trash")
+                                }
+                            }
+                            .contextMenu {
+                                if let release = item.releaseName ?? item.subtitle {
+                                    Button {
+                                        #if canImport(UIKit)
+                                        UIPasteboard.general.string = release
+                                        #endif
+                                        toast.show("Nombre del release copiado.", style: .info, duration: .seconds(2))
+                                    } label: {
+                                        Label("Copiar release", systemImage: "doc.on.doc")
+                                    }
+                                }
+                                Button(role: .destructive) {
+                                    Haptics.medium()
+                                    downloadsVM.pendingDeleteItem = item
+                                } label: {
+                                    Label("Cancelar / Borrar", systemImage: "trash")
                                 }
                             }
                         }
@@ -169,10 +190,31 @@ struct DownloadsView: View {
 
                 Spacer(minLength: 4)
 
-                Text(downloadsVM.summary.totalSpeedBps > 0 ? "Descargando vía qBittorrent" : "En espera de transferencia")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                if let overall = downloadsVM.overallProgress {
+                    VStack(alignment: .leading, spacing: 5) {
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.white.opacity(0.10))
+                                Capsule()
+                                    .fill(LinearGradient(colors: [AppleTheme.blue, AppleTheme.cyan], startPoint: .leading, endPoint: .trailing))
+                                    .frame(width: max(0, geo.size.width * CGFloat(overall / 100.0)))
+                                    .animation(.easeOut(duration: 0.45), value: overall)
+                            }
+                        }
+                        .frame(height: 5)
+
+                        Text(String(format: "Progreso global · %.0f%%", overall))
+                            .font(.system(size: 11, weight: .medium, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                } else {
+                    Text(downloadsVM.summary.totalSpeedBps > 0 ? "Descargando vía qBittorrent" : "En espera de transferencia")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
             .padding(14)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -236,6 +278,20 @@ struct DownloadsView: View {
                     .multilineTextAlignment(.center)
                     .lineSpacing(2)
             }
+
+            Button {
+                Haptics.selection()
+                toast.pendingNavigationTab = .explore
+            } label: {
+                Label("Explorar catálogo", systemImage: "magnifyingglass")
+                    .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+                    .liquidGlassCapsule(tint: AppleTheme.blue, interactive: true)
+            }
+            .buttonStyle(AppleScaleButtonStyle(pressedScale: 0.95))
+            .padding(.top, 4)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 28)

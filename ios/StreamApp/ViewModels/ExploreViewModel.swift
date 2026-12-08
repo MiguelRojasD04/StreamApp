@@ -13,20 +13,31 @@ enum MediaFilter: String, CaseIterable, Identifiable {
 final class ExploreViewModel: ObservableObject {
     @Published var searchQuery: String = ""
     @Published var selectedFilter: MediaFilter = .all
+    @Published var hideAvailable: Bool = false
     @Published var items: [MediaSearchItem] = []
     @Published var isLoading: Bool = false
+    @Published var isLoadingMore: Bool = false
+    @Published var currentPage: Int = 1
+    @Published var totalPages: Int = 1
     @Published var errorMessage: String?
 
     private var searchTask: Task<Void, Never>?
 
+    var hasMorePages: Bool {
+        currentPage < totalPages && !isLoading
+    }
+
     var filteredItems: [MediaSearchItem] {
-        switch selectedFilter {
-        case .all:
-            return items
-        case .movie:
-            return items.filter { $0.mediaType == .movie }
-        case .tv:
-            return items.filter { $0.mediaType == .tv }
+        items.filter { item in
+            let matchesType: Bool
+            switch selectedFilter {
+            case .all: matchesType = true
+            case .movie: matchesType = item.mediaType == .movie
+            case .tv: matchesType = item.mediaType == .tv
+            }
+            if !matchesType { return false }
+            if hideAvailable && item.availability == .available { return false }
+            return true
         }
     }
 
@@ -72,6 +83,8 @@ final class ExploreViewModel: ObservableObject {
                 response = try await client.searchMedia(query: trimmed, page: 1)
             }
             items = response.results
+            currentPage = response.page
+            totalPages = max(1, response.totalPages)
         } catch is CancellationError {
             return
         } catch {
@@ -79,5 +92,63 @@ final class ExploreViewModel: ObservableObject {
         }
 
         isLoading = false
+    }
+
+    func loadNextPage(client: APIClient?) async {
+        guard hasMorePages, !isLoadingMore, let client else { return }
+
+        isLoadingMore = true
+        defer { isLoadingMore = false }
+
+        let nextPage = currentPage + 1
+        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        do {
+            let response: SearchResponse
+            if trimmed.isEmpty {
+                response = try await client.discoverTrending(page: nextPage)
+            } else {
+                response = try await client.searchMedia(query: trimmed, page: nextPage)
+            }
+
+            let existingIDs = Set(items.map(\.id))
+            let newItems = response.results.filter { !existingIDs.contains($0.id) }
+            items.append(contentsOf: newItems)
+            currentPage = response.page
+            totalPages = max(currentPage, response.totalPages)
+        } catch is CancellationError {
+            return
+        } catch {
+            // Fallo silencioso en paginación para no reemplazar los resultados ya cargados
+        }
+    }
+
+    func quickRequestMovie(
+        item: MediaSearchItem,
+        client: APIClient?,
+        toast: ToastManager
+    ) async -> Bool {
+        guard item.mediaType == .movie else { return false }
+        guard let client else {
+            toast.show(APIError.invalidServerURL.localizedDescription, style: .error)
+            return false
+        }
+
+        let payload = MediaRequestPayload(
+            mediaType: .movie,
+            mediaId: item.mediaId,
+            seasons: nil,
+            is4k: false
+        )
+
+        do {
+            let response = try await client.requestMedia(payload)
+            toast.show(response.message, style: .success)
+            await fetchContent(client: client)
+            return true
+        } catch {
+            toast.show(error.localizedDescription, style: .error)
+            return false
+        }
     }
 }

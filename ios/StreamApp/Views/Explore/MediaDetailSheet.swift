@@ -15,6 +15,7 @@ struct MediaDetailSheet: View {
     @State private var isSubmitting: Bool = false
     @State private var errorMessage: String?
     @State private var selectedSeasons: Set<Int> = []
+    @State private var isSynopsisExpanded: Bool = false
 
     var body: some View {
         NavigationStack {
@@ -182,15 +183,39 @@ struct MediaDetailSheet: View {
                             .foregroundStyle(.white.opacity(0.65))
                     }
 
-                    // Sinopsis con ajuste de línea limpio
+                    // Sinopsis plegable para que las temporadas sean visibles de inmediato en iPhone
                     VStack(alignment: .leading, spacing: 7) {
                         Text("Sinopsis")
                             .appleSectionHeader()
-                        Text(detail.overview.isEmpty ? "Sin sinopsis disponible en español." : detail.overview)
+                        let overviewText = detail.overview.isEmpty
+                            ? "Sin sinopsis disponible en español."
+                            : detail.overview
+                        let isLongSynopsis = overviewText.count > 220
+
+                        Text(overviewText)
                             .font(.system(.subheadline, design: .default))
                             .foregroundStyle(.white.opacity(0.86))
                             .lineSpacing(4)
+                            .lineLimit(isSynopsisExpanded || !isLongSynopsis ? nil : 4)
                             .fixedSize(horizontal: false, vertical: true)
+
+                        if isLongSynopsis {
+                            Button {
+                                Haptics.selection()
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    isSynopsisExpanded.toggle()
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text(isSynopsisExpanded ? "Leer menos" : "Leer más")
+                                    Image(systemName: isSynopsisExpanded ? "chevron.up" : "chevron.down")
+                                        .font(.system(size: 10, weight: .bold))
+                                }
+                                .font(.system(.caption, design: .rounded).weight(.semibold))
+                                .foregroundStyle(AppleTheme.blue)
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
 
                     // Selector interactivo de temporadas para series

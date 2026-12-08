@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 struct ExploreView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -73,19 +76,47 @@ struct ExploreView: View {
                                 heroSpotlightCard(hero)
                             }
                             .buttonStyle(AppleScaleButtonStyle(pressedScale: 0.975))
+                            .contextMenu {
+                                mediaContextMenu(for: hero)
+                            }
                         }
 
-                        // Cabecera y cuadrícula de resultados
+                        // Cabecera, filtro rápido de disponibilidad y cuadrícula de resultados
                         if !gridItems.isEmpty {
-                            HStack(alignment: .firstTextBaseline) {
+                            HStack(alignment: .center, spacing: 8) {
                                 Text(showHeroSpotlight ? "Más en tendencias" : exploreVM.sectionTitle)
                                     .appleSectionHeader()
                                     .lineLimit(1)
-                                Spacer(minLength: 8)
-                                Text("\(exploreVM.filteredItems.count) títulos")
-                                    .font(.system(.caption, design: .rounded).weight(.medium))
-                                    .foregroundStyle(.tertiary)
-                                    .fixedSize()
+
+                                Spacer(minLength: 6)
+
+                                Button {
+                                    Haptics.selection()
+                                    withAnimation(.easeInOut(duration: 0.18)) {
+                                        exploreVM.hideAvailable.toggle()
+                                    }
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: exploreVM.hideAvailable ? "eye.slash.fill" : "line.3.horizontal.decrease.circle")
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                        Text(exploreVM.hideAvailable ? "Sin pedir" : "\(exploreVM.filteredItems.count) títulos")
+                                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                    }
+                                    .foregroundStyle(exploreVM.hideAvailable ? .white : .secondary)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4.5)
+                                    .background(
+                                        exploreVM.hideAvailable ? AppleTheme.blue : AppleTheme.surface,
+                                        in: Capsule()
+                                    )
+                                    .overlay(
+                                        Capsule().strokeBorder(
+                                            exploreVM.hideAvailable ? Color.clear : Color.white.opacity(0.10),
+                                            lineWidth: 0.6
+                                        )
+                                    )
+                                }
+                                .buttonStyle(AppleScaleButtonStyle(pressedScale: 0.94))
                             }
                             .padding(.top, 2)
 
@@ -98,7 +129,36 @@ struct ExploreView: View {
                                         MediaCardView(item: item)
                                     }
                                     .buttonStyle(AppleScaleButtonStyle())
+                                    .contextMenu {
+                                        mediaContextMenu(for: item)
+                                    }
                                 }
+                            }
+
+                            // Paginación ("Cargar más")
+                            if exploreVM.hasMorePages {
+                                Button {
+                                    Haptics.light()
+                                    Task { await exploreVM.loadNextPage(client: settings.makeAPIClient()) }
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        if exploreVM.isLoadingMore {
+                                            ProgressView().tint(.white)
+                                            Text("Cargando más...")
+                                        } else {
+                                            Image(systemName: "plus.circle")
+                                            Text("Cargar más resultados")
+                                        }
+                                    }
+                                    .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                                    .foregroundStyle(.white.opacity(0.92))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                                    .appleCard(cornerRadius: 16)
+                                }
+                                .buttonStyle(AppleScaleButtonStyle())
+                                .disabled(exploreVM.isLoadingMore)
+                                .padding(.top, 6)
                             }
                         }
                     }
@@ -265,6 +325,45 @@ struct ExploreView: View {
                     .strokeBorder(AppleTheme.specularBorder, lineWidth: 0.85)
             )
             .shadow(color: .black.opacity(0.48), radius: 16, y: 8)
+    }
+
+    @ViewBuilder
+    private func mediaContextMenu(for item: MediaSearchItem) -> some View {
+        Button {
+            selectedItem = item
+        } label: {
+            Label("Ver detalle", systemImage: "info.circle")
+        }
+
+        if item.mediaType == .movie && item.availability == .unavailable {
+            Button {
+                Haptics.medium()
+                Task {
+                    let ok = await exploreVM.quickRequestMovie(
+                        item: item,
+                        client: settings.makeAPIClient(),
+                        toast: toast
+                    )
+                    if ok {
+                        await downloadsVM.refresh(
+                            client: settings.makeAPIClient(),
+                            includeSeeding: settings.includeSeeding
+                        )
+                    }
+                }
+            } label: {
+                Label("Solicitar película ahora", systemImage: "plus.circle.fill")
+            }
+        }
+
+        Button {
+            #if canImport(UIKit)
+            UIPasteboard.general.string = item.title
+            #endif
+            toast.show("Título copiado al portapapeles.", style: .info, duration: .seconds(2))
+        } label: {
+            Label("Copiar título", systemImage: "doc.on.doc")
+        }
     }
 
     private func errorBanner(_ error: String) -> some View {

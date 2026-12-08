@@ -20,6 +20,18 @@ final class DownloadsViewModel: ObservableObject {
         serviceNotes.filter { !$0.ok && $0.configured }
     }
 
+    var overallProgress: Double? {
+        let active = items.filter { $0.state != .seeding }
+        guard !active.isEmpty else { return nil }
+        let totalBytes = active.reduce(0) { $0 + $1.totalBytes }
+        if totalBytes > 0 {
+            let downloadedBytes = active.reduce(0) { $0 + $1.downloadedBytes }
+            return min(100.0, max(0.0, (Double(downloadedBytes) / Double(totalBytes)) * 100.0))
+        }
+        let sum = active.reduce(0.0) { $0 + $1.progress }
+        return sum / Double(active.count)
+    }
+
     func toggleAlert(for id: String) {
         Haptics.selection()
         withAnimation(.easeInOut(duration: 0.2)) {

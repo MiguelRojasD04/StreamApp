@@ -6,8 +6,9 @@ import re
 from typing import Any, Literal, Optional
 
 from app.clients.arr_client import ArrClient
-from app.clients.base import ServiceClientError, ServiceNotConfiguredError
+from app.clients.base import ServiceClientError, ServiceNotConfiguredError, ServiceNotFoundError
 from app.clients.qbittorrent_client import QBittorrentClient
+from app.clients.seerr_client import SeerrClient
 from app.schemas.downloads import (
     DeleteDownloadResponse,
     DownloadItem,
@@ -292,11 +293,13 @@ class DownloadsService:
         radarr_client: ArrClient,
         sonarr_client: ArrClient,
         qbit_client: QBittorrentClient,
+        seerr_client: Optional[SeerrClient] = None,
         include_orphan_seeding: bool = False,
     ) -> None:
         self.radarr = radarr_client
         self.sonarr = sonarr_client
         self.qbit = qbit_client
+        self.seerr = seerr_client
         self.default_include_seeding = include_orphan_seeding
 
     async def _fetch_source(
@@ -721,8 +724,9 @@ class DownloadsService:
         item_id: str,
         remove_from_client: bool = True,
         blocklist: bool = False,
+        delete_media: bool = False,
     ) -> DeleteDownloadResponse:
-        """Cancela/elimina una descarga en Radarr, Sonarr o qBittorrent."""
+        """Cancela/elimina una descarga en Radarr, Sonarr o qBittorrent (y opcionalmente borra la serie/película completa)."""
         cleaned_id = item_id.strip()
         if not cleaned_id:
             raise ValueError("El identificador de la descarga no puede estar vacío.")
@@ -739,23 +743,111 @@ class DownloadsService:
                 raise ValueError("No se especificó ningún ID de cola válido.")
 
             client = self.radarr if source == "radarr" else self.sonarr
+            effective_remove_client = True if delete_media else remove_from_client
+
+            arr_media_id: Optional[int] = None
+            tmdb_id: Optional[int] = None
+            hashes_to_clean: set[str] = set()
+            all_queue_ids = list(queue_ids)
+
+            # Inspeccionar la cola antes de borrar para poder eliminar también la película/serie completa
+            if delete_media or effective_remove_client:
+                try:
+                    current_queue = await client.get_queue()
+                    target_set = set(queue_ids)
+                    for rec in current_queue:
+                        if not isinstance(rec, dict) or rec.get("id") not in target_set:
+                            continue
+                        dl_hash = str(rec.get("downloadId") or "").strip().lower()
+                        if dl_hash:
+                            hashes_to_clean.add(dl_hash)
+                        if source == "radarr":
+                            if isinstance(rec.get("movieId"), int):
+                                arr_media_id = int(rec["movieId"])
+                            movie_obj = rec.get("movie") or {}
+                            if isinstance(movie_obj.get("tmdbId"), int):
+                                tmdb_id = int(movie_obj["tmdbId"])
+                        else:
+                            if isinstance(rec.get("seriesId"), int):
+                                arr_media_id = int(rec["seriesId"])
+                            series_obj = rec.get("series") or {}
+                            if isinstance(series_obj.get("tmdbId"), int):
+                                tmdb_id = int(series_obj["tmdbId"])
+
+                    # Si se va a borrar la película/serie completa, incluir todas sus descargas activas en cola
+                    if delete_media and arr_media_id is not None:
+                        id_key = "movieId" if source == "radarr" else "seriesId"
+                        for rec in current_queue:
+                            if isinstance(rec, dict) and rec.get(id_key) == arr_media_id and isinstance(rec.get("id"), int):
+                                qid = int(rec["id"])
+                                if qid not in all_queue_ids:
+                                    all_queue_ids.append(qid)
+                                dl_hash = str(rec.get("downloadId") or "").strip().lower()
+                                if dl_hash:
+                                    hashes_to_clean.add(dl_hash)
+                except ServiceClientError:
+                    pass
+
             await client.delete_queue_items(
-                queue_ids,
-                remove_from_client=remove_from_client,
+                all_queue_ids,
+                remove_from_client=effective_remove_client,
                 blocklist=blocklist,
             )
 
+            # Limpieza adicional directa en qBittorrent para evitar archivos/torrents huérfanos
+            if effective_remove_client and hashes_to_clean and self.qbit.is_configured:
+                try:
+                    await self.qbit.delete_torrents("|".join(sorted(hashes_to_clean)), delete_files=True)
+                except ServiceClientError:
+                    pass
+
             actions: list[str] = ["eliminada de la cola"]
-            if remove_from_client:
+            if effective_remove_client:
                 actions.append("archivos borrados en qBittorrent")
             if blocklist:
                 actions.append("añadida a blocklist")
+
+            # Si el usuario pidió borrar la película/serie por completo del servidor
+            if delete_media and arr_media_id is not None:
+                try:
+                    if source == "radarr":
+                        await self.radarr.delete_movie(arr_media_id, delete_files=True)
+                        actions.append("película borrada de Radarr y disco")
+                    else:
+                        await self.sonarr.delete_series(arr_media_id, delete_files=True)
+                        actions.append("serie borrada de Sonarr y disco")
+                except ServiceNotFoundError:
+                    pass
+
+                # Limpiar también el estado en Seerr para que vuelva a "No disponible"
+                if self.seerr and self.seerr.is_configured and tmdb_id:
+                    try:
+                        seerr_raw = (
+                            await self.seerr.get_movie(tmdb_id)
+                            if source == "radarr"
+                            else await self.seerr.get_tv(tmdb_id)
+                        )
+                        media_info = seerr_raw.get("mediaInfo") or {}
+                        seerr_media_id = media_info.get("id")
+                        for req in media_info.get("requests") or []:
+                            if isinstance(req, dict) and isinstance(req.get("id"), int):
+                                try:
+                                    await self.seerr.delete_request(int(req["id"]))
+                                except ServiceClientError:
+                                    pass
+                        if isinstance(seerr_media_id, int) and seerr_media_id > 0:
+                            await self.seerr.delete_media(seerr_media_id)
+                            actions.append("limpiada en Seerr")
+                    except ServiceClientError:
+                        pass
+
             return DeleteDownloadResponse(
                 success=True,
                 source=source,
                 id=cleaned_id,
-                remove_from_client=remove_from_client,
+                remove_from_client=effective_remove_client,
                 blocklist=blocklist,
+                delete_media=delete_media,
                 message=f"Descarga en {source.capitalize()} {', '.join(actions)}.",
             )
 
@@ -771,5 +863,6 @@ class DownloadsService:
             id=cleaned_id,
             remove_from_client=remove_from_client,
             blocklist=False,
+            delete_media=False,
             message=f"Torrent eliminado de qBittorrent{suffix}.",
         )

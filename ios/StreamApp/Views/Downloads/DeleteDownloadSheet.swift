@@ -5,14 +5,19 @@ struct DeleteDownloadSheet: View {
 
     let item: DownloadItem
     let isDeleting: Bool
-    let onConfirm: (_ removeFromClient: Bool, _ blocklist: Bool) async -> Bool
+    let onConfirm: (_ removeFromClient: Bool, _ blocklist: Bool, _ deleteMedia: Bool) async -> Bool
 
     @State private var removeFromClient: Bool = true
     @State private var blocklist: Bool = false
+    @State private var deleteMedia: Bool = false
+
+    private var mediaNoun: String {
+        item.mediaType == .movie ? "película" : "serie"
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            // Cabecera destructiva estilo iOS 18
+        VStack(alignment: .leading, spacing: 18) {
+            // Cabecera destructiva estilo iOS
             HStack(alignment: .top, spacing: 12) {
                 ZStack {
                     Circle()
@@ -24,7 +29,7 @@ struct DeleteDownloadSheet: View {
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("CANCELAR DESCARGA")
+                    Text(deleteMedia ? "ELIMINAR DEL SERVIDOR" : "CANCELAR DESCARGA")
                         .font(.system(size: 10.5, weight: .bold, design: .rounded))
                         .tracking(0.6)
                         .foregroundStyle(AppleTheme.red)
@@ -55,6 +60,7 @@ struct DeleteDownloadSheet: View {
                     }
                 }
                 .tint(AppleTheme.red)
+                .disabled(deleteMedia)
                 .padding(14)
 
                 if item.canBlocklist {
@@ -71,9 +77,30 @@ struct DeleteDownloadSheet: View {
                     }
                     .tint(AppleTheme.green)
                     .padding(14)
+
+                    Divider().overlay(Color.white.opacity(0.08))
+
+                    Toggle(isOn: $deleteMedia) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Eliminar \(mediaNoun) por completo")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(deleteMedia ? AppleTheme.red : .white)
+                            Text("La borra de \(item.source.displayName), libera sus archivos del disco y la limpia en Seerr.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .tint(AppleTheme.red)
+                    .onChange(of: deleteMedia) { _, isOn in
+                        Haptics.selection()
+                        if isOn {
+                            removeFromClient = true
+                        }
+                    }
+                    .padding(14)
                 }
             }
-            .appleCard(cornerRadius: 20)
+            .appleCard(cornerRadius: 20, borderTint: deleteMedia ? AppleTheme.red : nil)
 
             Spacer(minLength: 0)
 
@@ -96,7 +123,7 @@ struct DeleteDownloadSheet: View {
                 Button(role: .destructive) {
                     Haptics.medium()
                     Task {
-                        let ok = await onConfirm(removeFromClient, blocklist)
+                        let ok = await onConfirm(removeFromClient, blocklist, deleteMedia)
                         if ok { dismiss() }
                     }
                 } label: {
@@ -105,7 +132,7 @@ struct DeleteDownloadSheet: View {
                             ProgressView().tint(.white)
                             Text("Borrando...")
                         } else {
-                            Text("Eliminar")
+                            Text(deleteMedia ? "Eliminar todo" : "Eliminar")
                         }
                     }
                     .font(.system(.headline, design: .rounded).weight(.semibold))
@@ -121,7 +148,7 @@ struct DeleteDownloadSheet: View {
         }
         .padding(20)
         .background(Color.black)
-        .presentationDetents([.medium])
+        .presentationDetents([.fraction(0.60), .large])
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(28)
     }

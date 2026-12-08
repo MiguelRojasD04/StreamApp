@@ -145,11 +145,12 @@ struct DownloadsView: View {
                 DeleteDownloadSheet(
                     item: item,
                     isDeleting: downloadsVM.isDeleting,
-                    onConfirm: { removeFromClient, blocklist in
+                    onConfirm: { removeFromClient, blocklist, deleteMedia in
                         await downloadsVM.confirmDelete(
                             item: item,
                             removeFromClient: removeFromClient,
                             blocklist: blocklist,
+                            deleteMedia: deleteMedia,
                             client: settings.makeAPIClient(),
                             includeSeeding: settings.includeSeeding,
                             toast: toast

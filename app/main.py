@@ -53,11 +53,17 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         app.state.radarr_client = radarr_client
         app.state.sonarr_client = sonarr_client
         app.state.qbit_client = qbit_client
-        app.state.media_service = MediaService(seerr_client=seerr_client)
+        app.state.media_service = MediaService(
+            seerr_client=seerr_client,
+            radarr_client=radarr_client,
+            sonarr_client=sonarr_client,
+            qbit_client=qbit_client,
+        )
         app.state.downloads_service = DownloadsService(
             radarr_client=radarr_client,
             sonarr_client=sonarr_client,
             qbit_client=qbit_client,
+            seerr_client=seerr_client,
             include_orphan_seeding=settings.qbit_include_orphan_seeding,
         )
 

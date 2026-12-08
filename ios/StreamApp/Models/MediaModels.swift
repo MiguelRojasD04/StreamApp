@@ -182,3 +182,23 @@ struct MediaRequestResponse: Codable, Sendable {
         case message
     }
 }
+
+struct DeleteMediaResponse: Codable, Sendable {
+    let success: Bool
+    let mediaType: MediaType
+    let mediaId: Int
+    let deletedFromArr: Bool
+    let deletedFromSeerr: Bool
+    let removedQueueItems: Int
+    let message: String
+
+    enum CodingKeys: String, CodingKey {
+        case success
+        case mediaType = "media_type"
+        case mediaId = "media_id"
+        case deletedFromArr = "deleted_from_arr"
+        case deletedFromSeerr = "deleted_from_seerr"
+        case removedQueueItems = "removed_queue_items"
+        case message
+    }
+}

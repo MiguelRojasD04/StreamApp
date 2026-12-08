@@ -186,3 +186,70 @@ class ArrClient:
             "version": data.get("version") if isinstance(data, dict) else None,
             "latency_ms": latency_ms,
         }
+
+    async def find_movie_by_tmdb(self, tmdb_id: int) -> Optional[dict[str, Any]]:
+        """Busca una película en Radarr por su TMDB ID."""
+        data = await self._request("GET", "/api/v3/movie", params={"tmdbId": tmdb_id})
+        if isinstance(data, list) and data:
+            first = data[0]
+            return first if isinstance(first, dict) else None
+        if isinstance(data, dict) and data.get("id"):
+            return data
+        return None
+
+    async def delete_movie(
+        self,
+        movie_id: int,
+        *,
+        delete_files: bool = True,
+        add_import_exclusion: bool = False,
+    ) -> None:
+        """Elimina por completo una película de Radarr y borra sus archivos del disco."""
+        await self._request(
+            "DELETE",
+            f"/api/v3/movie/{movie_id}",
+            params={
+                "deleteFiles": "true" if delete_files else "false",
+                "addImportExclusion": "true" if add_import_exclusion else "false",
+            },
+        )
+
+    async def find_series(
+        self,
+        *,
+        tvdb_id: Optional[int] = None,
+        tmdb_id: Optional[int] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Busca una serie en Sonarr por TVDB ID o TMDB ID."""
+        if tvdb_id:
+            data = await self._request("GET", "/api/v3/series", params={"tvdbId": tvdb_id})
+            if isinstance(data, list) and data and isinstance(data[0], dict):
+                return data[0]
+
+        all_series = await self._request("GET", "/api/v3/series")
+        if isinstance(all_series, list):
+            for entry in all_series:
+                if not isinstance(entry, dict):
+                    continue
+                if tvdb_id and entry.get("tvdbId") == tvdb_id:
+                    return entry
+                if tmdb_id and entry.get("tmdbId") == tmdb_id:
+                    return entry
+        return None
+
+    async def delete_series(
+        self,
+        series_id: int,
+        *,
+        delete_files: bool = True,
+        add_import_list_exclusion: bool = False,
+    ) -> None:
+        """Elimina por completo una serie de Sonarr y borra sus archivos del disco."""
+        await self._request(
+            "DELETE",
+            f"/api/v3/series/{series_id}",
+            params={
+                "deleteFiles": "true" if delete_files else "false",
+                "addImportListExclusion": "true" if add_import_list_exclusion else "false",
+            },
+        )

@@ -95,3 +95,15 @@ class MediaRequestResponse(BaseModel):
     media_id: int
     status: str = "pending"
     message: str
+
+
+class DeleteMediaResponse(BaseModel):
+    """Resultado tras eliminar por completo una película o serie del servidor."""
+
+    success: bool = True
+    media_type: MediaType
+    media_id: int
+    deleted_from_arr: bool = False
+    deleted_from_seerr: bool = False
+    removed_queue_items: int = 0
+    message: str

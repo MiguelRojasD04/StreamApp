@@ -106,6 +106,7 @@ final class DownloadsViewModel: ObservableObject {
         item: DownloadItem,
         removeFromClient: Bool,
         blocklist: Bool,
+        deleteMedia: Bool = false,
         client: APIClient?,
         includeSeeding: Bool,
         toast: ToastManager
@@ -123,7 +124,8 @@ final class DownloadsViewModel: ObservableObject {
                 source: item.source,
                 itemId: item.itemId,
                 removeFromClient: removeFromClient,
-                blocklist: item.canBlocklist ? blocklist : false
+                blocklist: item.canBlocklist ? blocklist : false,
+                deleteMedia: item.canBlocklist ? deleteMedia : false
             )
             toast.show(response.message, style: .success)
             await refresh(client: client, includeSeeding: includeSeeding, showLoader: false)

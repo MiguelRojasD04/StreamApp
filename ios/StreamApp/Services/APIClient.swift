@@ -138,6 +138,16 @@ struct APIClient: Sendable {
         return try await perform(method: "POST", path: "/api/request", body: encoded)
     }
 
+    func deleteMedia(type: MediaType, id: Int, deleteFiles: Bool = true) async throws -> DeleteMediaResponse {
+        try await perform(
+            method: "DELETE",
+            path: "/api/media/\(type.rawValue)/\(id)",
+            queryItems: [
+                URLQueryItem(name: "deleteFiles", value: deleteFiles ? "true" : "false")
+            ]
+        )
+    }
+
     // MARK: - Downloads (Radarr + Sonarr + qBittorrent)
 
     func getDownloads(includeSeeding: Bool = false) async throws -> DownloadsResponse {
@@ -153,7 +163,8 @@ struct APIClient: Sendable {
         source: DownloadSource,
         itemId: String,
         removeFromClient: Bool,
-        blocklist: Bool
+        blocklist: Bool,
+        deleteMedia: Bool = false
     ) async throws -> DeleteDownloadResponse {
         let encodedId = itemId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? itemId
         return try await perform(
@@ -162,6 +173,7 @@ struct APIClient: Sendable {
             queryItems: [
                 URLQueryItem(name: "removeFromClient", value: removeFromClient ? "true" : "false"),
                 URLQueryItem(name: "blocklist", value: blocklist ? "true" : "false"),
+                URLQueryItem(name: "deleteMedia", value: deleteMedia ? "true" : "false"),
             ]
         )
     }

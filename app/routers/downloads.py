@@ -55,12 +55,25 @@ async def delete_download(
         default=False,
         description="Añadir el release a la blocklist de Radarr/Sonarr",
     ),
+    deleteMedia: Optional[bool] = Query(
+        default=None,
+        description="Eliminar también la película/serie completa de Radarr/Sonarr, disco y Seerr",
+    ),
+    delete_media: Optional[bool] = Query(
+        default=None,
+        description="Alias snake_case de deleteMedia",
+    ),
 ) -> DeleteDownloadResponse:
     """Cancela y elimina una descarga en Radarr, Sonarr o qBittorrent."""
     effective_remove = (
         removeFromClient
         if removeFromClient is not None
         else (remove_from_client if remove_from_client is not None else True)
+    )
+    effective_delete_media = (
+        deleteMedia
+        if deleteMedia is not None
+        else (delete_media if delete_media is not None else False)
     )
     service = _get_downloads_service(request)
     try:
@@ -69,6 +82,7 @@ async def delete_download(
             item_id=item_id,
             remove_from_client=effective_remove,
             blocklist=blocklist,
+            delete_media=effective_delete_media,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

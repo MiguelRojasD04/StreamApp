@@ -11,6 +11,7 @@ from app.clients.base import (
     ServiceUnavailableError,
 )
 from app.schemas.media import (
+    DeleteMediaResponse,
     MediaDetailResponse,
     MediaRequestPayload,
     MediaRequestResponse,
@@ -103,5 +104,29 @@ async def request_media(
     service = _get_media_service(request)
     try:
         return await service.create_request(payload)
+    except Exception as exc:  # noqa: BLE001
+        _raise_http_error(exc)
+
+
+@router.delete("/media/{media_type}/{media_id}", response_model=DeleteMediaResponse)
+async def delete_media(
+    request: Request,
+    media_type: MediaType,
+    media_id: int,
+    deleteFiles: bool = Query(
+        default=True,
+        description="Borrar también los archivos del disco en Radarr/Sonarr",
+    ),
+) -> DeleteMediaResponse:
+    """Elimina por completo una película o serie de Radarr/Sonarr (disco), qBittorrent y Seerr."""
+    if media_id <= 0:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="ID multimedia inválido.")
+    service = _get_media_service(request)
+    try:
+        return await service.delete_media_completely(
+            media_type=media_type,
+            tmdb_id=media_id,
+            delete_files=deleteFiles,
+        )
     except Exception as exc:  # noqa: BLE001
         _raise_http_error(exc)

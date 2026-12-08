@@ -13,6 +13,8 @@ struct MediaDetailSheet: View {
     @State private var detail: MediaDetailResponse?
     @State private var isLoading: Bool = true
     @State private var isSubmitting: Bool = false
+    @State private var isDeletingMedia: Bool = false
+    @State private var showDeleteConfirmation: Bool = false
     @State private var errorMessage: String?
     @State private var selectedSeasons: Set<Int> = []
     @State private var isSynopsisExpanded: Bool = false
@@ -222,6 +224,11 @@ struct MediaDetailSheet: View {
                     if detail.mediaType == .tv {
                         tvSeasonsList(detail)
                     }
+
+                    // Gestión del servidor: eliminar por completo cuando ya existe/está solicitada
+                    if detail.availability != .unavailable {
+                        deleteFromServerSection(detail)
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 28)
@@ -231,6 +238,20 @@ struct MediaDetailSheet: View {
         .ignoresSafeArea(edges: .top)
         .safeAreaInset(edge: .bottom) {
             stickyActionDock(detail)
+        }
+        .confirmationDialog(
+            "¿Eliminar «\(detail.title)» del servidor?",
+            isPresented: $showDeleteConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("Eliminar por completo y borrar archivos", role: .destructive) {
+                Task { await deleteMediaFromServer(detail) }
+            }
+            Button("Cancelar", role: .cancel) {}
+        } message: {
+            Text(
+                "Se borrará de \(detail.mediaType == .movie ? "Radarr" : "Sonarr"), se eliminarán todos sus archivos del disco y descargas activas en qBittorrent, y se limpiará en Seerr."
+            )
         }
     }
 
@@ -363,6 +384,56 @@ struct MediaDetailSheet: View {
                 }
             }
             .appleCard(cornerRadius: 20)
+        }
+    }
+
+    @ViewBuilder
+    private func deleteFromServerSection(_ detail: MediaDetailResponse) -> some View {
+        let arrName = detail.mediaType == .movie ? "Radarr" : "Sonarr"
+        let noun = detail.mediaType == .movie ? "película" : "serie"
+
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Gestión del servidor")
+                .appleSectionHeader()
+
+            Button(role: .destructive) {
+                Haptics.warning()
+                showDeleteConfirmation = true
+            } label: {
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(AppleTheme.red.opacity(0.18))
+                            .frame(width: 36, height: 36)
+                        if isDeletingMedia {
+                            ProgressView().tint(AppleTheme.red)
+                        } else {
+                            Image(systemName: "trash.fill")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(AppleTheme.red)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(isDeletingMedia ? "Eliminando del servidor..." : "Eliminar \(noun) del servidor")
+                            .font(.system(.subheadline, design: .default).weight(.semibold))
+                            .foregroundStyle(AppleTheme.red)
+                        Text("Borra archivos en disco (\(arrName)), descargas activas y Seerr.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(AppleTheme.red.opacity(0.6))
+                }
+                .padding(14)
+                .appleCard(cornerRadius: 18, borderTint: AppleTheme.red)
+            }
+            .buttonStyle(AppleScaleButtonStyle())
+            .disabled(isDeletingMedia || isSubmitting)
         }
     }
 
@@ -543,6 +614,29 @@ struct MediaDetailSheet: View {
         do {
             let response = try await client.requestMedia(payload)
             toast.show(response.message, style: .success)
+            onRequested()
+            await loadDetail()
+        } catch {
+            toast.show(error.localizedDescription, style: .error)
+        }
+    }
+
+    private func deleteMediaFromServer(_ detail: MediaDetailResponse) async {
+        guard let client = settings.makeAPIClient() else {
+            toast.show(APIError.invalidServerURL.localizedDescription, style: .error)
+            return
+        }
+
+        isDeletingMedia = true
+        defer { isDeletingMedia = false }
+
+        do {
+            let response = try await client.deleteMedia(
+                type: detail.mediaType,
+                id: detail.mediaId,
+                deleteFiles: true
+            )
+            toast.show(response.message, style: .success, duration: .seconds(4))
             onRequested()
             await loadDetail()
         } catch {

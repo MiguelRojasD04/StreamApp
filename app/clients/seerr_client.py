@@ -192,3 +192,11 @@ class SeerrClient:
             "version": data.get("version") if isinstance(data, dict) else None,
             "latency_ms": latency_ms,
         }
+
+    async def delete_request(self, request_id: int) -> None:
+        """Elimina una solicitud concreta en Seerr."""
+        await self._request("DELETE", f"/api/v1/request/{request_id}")
+
+    async def delete_media(self, seerr_media_id: int) -> None:
+        """Elimina el registro de media (y sus solicitudes) en Seerr para resetear su estado."""
+        await self._request("DELETE", f"/api/v1/media/{seerr_media_id}")

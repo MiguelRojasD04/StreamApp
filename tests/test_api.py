@@ -378,3 +378,103 @@ def test_optional_app_token_auth() -> None:
         assert ok_resp.status_code == 200
         assert ok_resp.json()["items"] == []
 
+
+def test_delete_media_completely_tv_and_movie() -> None:
+    app = create_app(_make_test_settings())
+    with TestClient(app) as client:
+        # 1. Serie en Sonarr + cola activa + qBittorrent + Seerr
+        app.state.seerr_client.get_tv = AsyncMock(
+            return_value={
+                "id": 95396,
+                "externalIds": {"tvdbId": 371980},
+                "mediaInfo": {
+                    "id": 55,
+                    "externalServiceId": 12,
+                    "requests": [{"id": 77}],
+                },
+            }
+        )
+        app.state.sonarr_client.get_queue = AsyncMock(
+            return_value=[{"id": 301, "seriesId": 12, "downloadId": "HASH123"}]
+        )
+        app.state.sonarr_client.delete_queue_items = AsyncMock(return_value=None)
+        app.state.sonarr_client.delete_series = AsyncMock(return_value=None)
+        app.state.qbit_client.delete_torrents = AsyncMock(return_value=None)
+        app.state.seerr_client.delete_request = AsyncMock(return_value=None)
+        app.state.seerr_client.delete_media = AsyncMock(return_value=None)
+
+        resp = client.delete("/api/media/tv/95396", params={"deleteFiles": "true"})
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["deleted_from_arr"] is True
+        assert body["deleted_from_seerr"] is True
+        assert body["removed_queue_items"] == 1
+
+        app.state.sonarr_client.delete_queue_items.assert_awaited_once_with(
+            [301], remove_from_client=True, blocklist=False
+        )
+        app.state.qbit_client.delete_torrents.assert_awaited_once_with(
+            "hash123", delete_files=True
+        )
+        app.state.sonarr_client.delete_series.assert_awaited_once_with(12, delete_files=True)
+        app.state.seerr_client.delete_request.assert_awaited_once_with(77)
+        app.state.seerr_client.delete_media.assert_awaited_once_with(55)
+
+        # 2. Película en Radarr sin externalServiceId (busca por tmdbId) + Seerr
+        app.state.seerr_client.get_movie = AsyncMock(
+            return_value={"id": 157336, "mediaInfo": {"id": 88, "requests": []}}
+        )
+        app.state.radarr_client.find_movie_by_tmdb = AsyncMock(return_value={"id": 44, "tmdbId": 157336})
+        app.state.radarr_client.get_queue = AsyncMock(return_value=[])
+        app.state.radarr_client.delete_movie = AsyncMock(return_value=None)
+        app.state.seerr_client.delete_media.reset_mock()
+
+        resp_m = client.delete("/api/media/movie/157336", params={"deleteFiles": "true"})
+        assert resp_m.status_code == 200
+        app.state.radarr_client.delete_movie.assert_awaited_once_with(44, delete_files=True)
+        app.state.seerr_client.delete_media.assert_awaited_once_with(88)
+
+
+def test_delete_download_with_delete_media_true() -> None:
+    app = create_app(_make_test_settings())
+    with TestClient(app) as client:
+        app.state.sonarr_client.get_queue = AsyncMock(
+            return_value=[
+                {
+                    "id": 201,
+                    "seriesId": 19,
+                    "downloadId": "PACKHASH1",
+                    "series": {"tmdbId": 95396},
+                },
+                {
+                    "id": 202,
+                    "seriesId": 19,
+                    "downloadId": "PACKHASH2",
+                    "series": {"tmdbId": 95396},
+                },
+            ]
+        )
+        app.state.sonarr_client.delete_queue_items = AsyncMock(return_value=None)
+        app.state.sonarr_client.delete_series = AsyncMock(return_value=None)
+        app.state.qbit_client.delete_torrents = AsyncMock(return_value=None)
+        app.state.seerr_client.get_tv = AsyncMock(
+            return_value={"id": 95396, "mediaInfo": {"id": 55, "requests": []}}
+        )
+        app.state.seerr_client.delete_media = AsyncMock(return_value=None)
+
+        resp = client.delete(
+            "/api/downloads/sonarr/201",
+            params={"removeFromClient": "true", "blocklist": "false", "deleteMedia": "true"},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["delete_media"] is True
+        app.state.sonarr_client.delete_queue_items.assert_awaited_once_with(
+            [201, 202], remove_from_client=True, blocklist=False
+        )
+        app.state.qbit_client.delete_torrents.assert_awaited_once_with(
+            "packhash1|packhash2", delete_files=True
+        )
+        app.state.sonarr_client.delete_series.assert_awaited_once_with(19, delete_files=True)
+        app.state.seerr_client.delete_media.assert_awaited_once_with(55)
+
+

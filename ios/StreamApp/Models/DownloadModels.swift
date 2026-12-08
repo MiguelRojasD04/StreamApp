@@ -156,6 +156,7 @@ struct DeleteDownloadResponse: Codable, Sendable {
     let id: String
     let removeFromClient: Bool
     let blocklist: Bool
+    let deleteMedia: Bool?
     let message: String
 
     enum CodingKeys: String, CodingKey {
@@ -164,6 +165,7 @@ struct DeleteDownloadResponse: Codable, Sendable {
         case id
         case removeFromClient = "remove_from_client"
         case blocklist
+        case deleteMedia = "delete_media"
         case message
     }
 }

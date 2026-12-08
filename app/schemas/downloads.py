@@ -83,4 +83,5 @@ class DeleteDownloadResponse(BaseModel):
     id: str
     remove_from_client: bool = True
     blocklist: bool = False
+    delete_media: bool = False
     message: str

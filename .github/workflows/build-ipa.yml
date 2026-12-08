@@ -27,6 +27,9 @@ on:
         required: false
         default: ""
 
+permissions:
+  contents: write
+
 jobs:
   build-ipa:
     name: Compilar StreamApp-unsigned.ipa
@@ -48,8 +51,10 @@ jobs:
             APP_VERSION="1.3.0"
           fi
           BUILD_NUMBER="${{ github.run_number }}"
+          SAFE_VER="${APP_VERSION//./-}"
           IPA_NAME="StreamApp-v${APP_VERSION}-b${BUILD_NUMBER}-unsigned.ipa"
           echo "app_version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "safe_version=${SAFE_VER}" >> "$GITHUB_OUTPUT"
           echo "build_number=${BUILD_NUMBER}" >> "$GITHUB_OUTPUT"
           echo "ipa_name=${IPA_NAME}" >> "$GITHUB_OUTPUT"
           echo "Compilando StreamApp v${APP_VERSION} (build ${BUILD_NUMBER}) -> ${IPA_NAME}"
@@ -106,21 +111,38 @@ jobs:
           rm -rf Payload *.ipa
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/StreamApp.app Payload/
-          zip -qry "${IPA_NAME}" Payload
+          zip -qr "${IPA_NAME}" Payload
           ls -lh "${IPA_NAME}"
 
-      - name: Subir IPA versionado como Artifact
+      - name: Publicar IPA directo en GitHub Releases (sin ZIP, listo para Feather)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APP_VERSION: ${{ steps.meta.outputs.app_version }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
+          IPA_NAME: ${{ steps.meta.outputs.ipa_name }}
+          RUNNER_LABEL: ${{ inputs.runner || 'macos-15' }}
+        run: |
+          TAG="v${APP_VERSION}-b${BUILD_NUMBER}"
+          gh release create "${TAG}" \
+            "ios/${IPA_NAME}" \
+            --title "StreamApp v${APP_VERSION} (build ${BUILD_NUMBER})" \
+            --notes "Descarga directa del archivo \`.ipa\` sin comprimir (no hace falta descomprimir en Archivos de iOS). Compilado en \`${RUNNER_LABEL}\`." \
+            --latest
+
+      - name: Subir IPA también como Artifact (sin doble compresión)
         uses: actions/upload-artifact@v4
         with:
-          name: StreamApp-v${{ steps.meta.outputs.app_version }}-b${{ steps.meta.outputs.build_number }}-ipa
+          name: StreamApp-v${{ steps.meta.outputs.safe_version }}-b${{ steps.meta.outputs.build_number }}-ipa
           path: ios/${{ steps.meta.outputs.ipa_name }}
+          compression-level: 0
           retention-days: 30
 
       - name: Resumen de la compilación
         run: |
           {
             echo "### StreamApp iOS v${{ steps.meta.outputs.app_version }} (build ${{ steps.meta.outputs.build_number }})"
-            echo "- **Runner:** \`${{ inputs.runner || 'macos-15' }}\`"
+            echo "- **Descarga directa (.ipa sin ZIP):** pestaña **Releases** → \`v${{ steps.meta.outputs.app_version }}-b${{ steps.meta.outputs.build_number }}\`"
             echo "- **Archivo IPA:** \`${{ steps.meta.outputs.ipa_name }}\`"
+            echo "- **Runner:** \`${{ inputs.runner || 'macos-15' }}\`"
             echo "- **Commit:** \`${{ github.sha }}\`"
           } >> "$GITHUB_STEP_SUMMARY"

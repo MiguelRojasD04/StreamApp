@@ -9,6 +9,15 @@ on:
       - ".github/workflows/build-ipa.yml"
   workflow_dispatch:
     inputs:
+      runner:
+        description: "Runner de macOS (macos-15 tiene menos cola y trae Xcode 26)"
+        required: false
+        type: choice
+        default: "macos-15"
+        options:
+          - "macos-15"
+          - "macos-26"
+          - "macos-latest"
       bundle_id:
         description: "Bundle Identifier opcional (por defecto local.streamapp.ios)"
         required: false
@@ -20,8 +29,8 @@ on:
 
 jobs:
   build-ipa:
-    name: Compilar StreamApp-unsigned.ipa (SDK iOS 26/27)
-    runs-on: macos-26
+    name: Compilar StreamApp-unsigned.ipa
+    runs-on: ${{ inputs.runner || 'macos-15' }}
 
     steps:
       - name: Checkout del repositorio
@@ -36,7 +45,7 @@ jobs:
           elif [ -f VERSION ]; then
             APP_VERSION="$(tr -d '[:space:]' < VERSION)"
           else
-            APP_VERSION="1.0.0"
+            APP_VERSION="1.3.0"
           fi
           BUILD_NUMBER="${{ github.run_number }}"
           IPA_NAME="StreamApp-v${APP_VERSION}-b${BUILD_NUMBER}-unsigned.ipa"
@@ -47,6 +56,8 @@ jobs:
 
       - name: Seleccionar la versión más reciente de Xcode (Liquid Glass SDK)
         run: |
+          echo "Xcodes disponibles en este runner:"
+          ls -d /Applications/Xcode*.app 2>/dev/null || true
           LATEST_XCODE=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1)
           if [ -n "$LATEST_XCODE" ]; then
             echo "Usando Xcode: $LATEST_XCODE"
@@ -109,6 +120,7 @@ jobs:
         run: |
           {
             echo "### StreamApp iOS v${{ steps.meta.outputs.app_version }} (build ${{ steps.meta.outputs.build_number }})"
+            echo "- **Runner:** \`${{ inputs.runner || 'macos-15' }}\`"
             echo "- **Archivo IPA:** \`${{ steps.meta.outputs.ipa_name }}\`"
             echo "- **Commit:** \`${{ github.sha }}\`"
           } >> "$GITHUB_STEP_SUMMARY"

@@ -12,6 +12,7 @@ from app.schemas.downloads import (
 )
 from app.schemas.health import HealthResponse, ServiceHealth
 from app.schemas.media import (
+    CancelRequestResponse,
     DeleteMediaResponse,
     MediaAvailability,
     MediaDetailResponse,
@@ -19,13 +20,22 @@ from app.schemas.media import (
     MediaRequestResponse,
     MediaSearchItem,
     MediaType,
+    RequestState,
+    RequestsResponse,
+    RequestsSummary,
     SearchResponse,
     SeasonInfo,
+    UserRequestItem,
 )
 
 __all__ = [
+    "CancelRequestResponse",
     "DeleteDownloadResponse",
     "DeleteMediaResponse",
+    "RequestState",
+    "RequestsResponse",
+    "RequestsSummary",
+    "UserRequestItem",
     "DownloadItem",
     "DownloadMediaType",
     "DownloadSource",

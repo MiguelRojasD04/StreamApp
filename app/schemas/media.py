@@ -107,3 +107,51 @@ class DeleteMediaResponse(BaseModel):
     deleted_from_seerr: bool = False
     removed_queue_items: int = 0
     message: str
+
+
+RequestState = Literal["pending", "approved", "declined", "failed"]
+
+
+class UserRequestItem(BaseModel):
+    """Solicitud de película o serie realizada en Seerr con estado y metadatos enriquecidos."""
+
+    request_id: int
+    media_id: int
+    media_type: MediaType
+    title: str
+    year: Optional[str] = None
+    poster_url: Optional[str] = None
+    backdrop_url: Optional[str] = None
+    rating: Optional[float] = None
+    availability: MediaAvailability = "pending"
+    availability_label: str = "Pendiente"
+    request_status: RequestState = "pending"
+    request_status_label: str = "Pendiente"
+    requested_seasons: list[int] = Field(default_factory=list)
+    requested_by: Optional[str] = None
+    created_at: Optional[str] = None
+    is_4k: bool = False
+
+
+class RequestsSummary(BaseModel):
+    """Contadores rápidos para la vista de Solicitudes."""
+
+    total_count: int = 0
+    in_progress_count: int = 0
+    available_count: int = 0
+    declined_count: int = 0
+
+
+class RequestsResponse(BaseModel):
+    """Listado unificado de solicitudes en Seerr."""
+
+    items: list[UserRequestItem] = Field(default_factory=list)
+    summary: RequestsSummary = Field(default_factory=RequestsSummary)
+
+
+class CancelRequestResponse(BaseModel):
+    """Confirmación tras cancelar una solicitud concreta en Seerr."""
+
+    success: bool = True
+    request_id: int
+    message: str

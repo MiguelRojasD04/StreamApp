@@ -2,6 +2,7 @@ import SwiftUI
 
 enum AppTab: Hashable {
     case explore
+    case requests
     case downloads
     case settings
 }
@@ -9,6 +10,7 @@ enum AppTab: Hashable {
 struct MainTabView: View {
     @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var requestsVM: RequestsViewModel
     @EnvironmentObject private var downloadsVM: DownloadsViewModel
     @EnvironmentObject private var toast: ToastManager
 
@@ -22,6 +24,12 @@ struct MainTabView: View {
                         Label("Explorar", systemImage: "magnifyingglass")
                     }
                     .tag(AppTab.explore)
+
+                RequestsView()
+                    .tabItem {
+                        Label("Pedidos", systemImage: "tray.full.fill")
+                    }
+                    .tag(AppTab.requests)
 
                 DownloadsView()
                     .tabItem {
@@ -58,9 +66,12 @@ struct MainTabView: View {
                 toast.pendingNavigationTab = nil
             }
         }
-        .onChange(of: selectedTab) { _, _ in
+        .onChange(of: selectedTab) { _, newTab in
             Haptics.selection()
             syncPolling()
+            if newTab == .requests {
+                Task { await requestsVM.refresh(client: settings.makeAPIClient(), showLoader: false) }
+            }
         }
         .onChange(of: scenePhase) { _, _ in
             syncPolling()

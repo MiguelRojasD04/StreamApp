@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var exploreVM: ExploreViewModel
+    @EnvironmentObject private var requestsVM: RequestsViewModel
     @EnvironmentObject private var downloadsVM: DownloadsViewModel
     @EnvironmentObject private var toast: ToastManager
 
@@ -349,6 +350,7 @@ struct SettingsView: View {
         await checkHealth()
         let client = settings.makeAPIClient()
         await exploreVM.fetchContent(client: client)
+        await requestsVM.refresh(client: client, showLoader: false)
         await downloadsVM.refresh(client: client, includeSeeding: settings.includeSeeding)
     }
 

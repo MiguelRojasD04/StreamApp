@@ -197,6 +197,26 @@ class SeerrClient:
         """Elimina una solicitud concreta en Seerr."""
         await self._request("DELETE", f"/api/v1/request/{request_id}")
 
+    async def get_requests(
+        self,
+        *,
+        take: int = 50,
+        skip: int = 0,
+        filter_status: str = "all",
+        sort: str = "added",
+    ) -> dict[str, Any]:
+        """Lista las solicitudes registradas en Seerr ordenadas por fecha."""
+        return await self._request(
+            "GET",
+            "/api/v1/request",
+            params={
+                "take": take,
+                "skip": skip,
+                "filter": filter_status,
+                "sort": sort,
+            },
+        )
+
     async def delete_media(self, seerr_media_id: int) -> None:
         """Elimina el registro de media (y sus solicitudes) en Seerr para resetear su estado."""
         await self._request("DELETE", f"/api/v1/media/{seerr_media_id}")

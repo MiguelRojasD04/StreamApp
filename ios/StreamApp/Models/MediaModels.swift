@@ -202,3 +202,111 @@ struct DeleteMediaResponse: Codable, Sendable {
         case message
     }
 }
+
+enum RequestState: String, Codable, Sendable, Hashable {
+    case pending
+    case approved
+    case declined
+    case failed
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        self = RequestState(rawValue: raw) ?? .pending
+    }
+}
+
+struct UserRequestItem: Codable, Identifiable, Hashable, Sendable {
+    let requestId: Int
+    let mediaId: Int
+    let mediaType: MediaType
+    let title: String
+    let year: String?
+    let posterUrl: String?
+    let backdropUrl: String?
+    let rating: Double?
+    let availability: MediaAvailability
+    let availabilityLabel: String
+    let requestStatus: RequestState
+    let requestStatusLabel: String
+    let requestedSeasons: [Int]
+    let requestedBy: String?
+    let createdAt: String?
+    let is4k: Bool
+
+    var id: Int { requestId }
+
+    var isDeclinedOrFailed: Bool {
+        requestStatus == .declined || requestStatus == .failed
+    }
+
+    var isAvailableOrPartial: Bool {
+        !isDeclinedOrFailed && (availability == .available || availability == .partiallyAvailable)
+    }
+
+    var seasonsSummary: String? {
+        guard mediaType == .tv, !requestedSeasons.isEmpty else { return nil }
+        if requestedSeasons.count == 1, let first = requestedSeasons.first {
+            return "Temp. \(first)"
+        }
+        let joined = requestedSeasons.prefix(4).map(String.init).joined(separator: ", ")
+        return requestedSeasons.count > 4 ? "Temp. \(joined)…" : "Temp. \(joined)"
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case requestId = "request_id"
+        case mediaId = "media_id"
+        case mediaType = "media_type"
+        case title
+        case year
+        case posterUrl = "poster_url"
+        case backdropUrl = "backdrop_url"
+        case rating
+        case availability
+        case availabilityLabel = "availability_label"
+        case requestStatus = "request_status"
+        case requestStatusLabel = "request_status_label"
+        case requestedSeasons = "requested_seasons"
+        case requestedBy = "requested_by"
+        case createdAt = "created_at"
+        case is4k = "is_4k"
+    }
+}
+
+struct RequestsSummary: Codable, Sendable {
+    let totalCount: Int
+    let inProgressCount: Int
+    let availableCount: Int
+    let declinedCount: Int
+
+    static let empty = RequestsSummary(
+        totalCount: 0,
+        inProgressCount: 0,
+        availableCount: 0,
+        declinedCount: 0
+    )
+
+    enum CodingKeys: String, CodingKey {
+        case totalCount = "total_count"
+        case inProgressCount = "in_progress_count"
+        case availableCount = "available_count"
+        case declinedCount = "declined_count"
+    }
+}
+
+struct RequestsResponse: Codable, Sendable {
+    let items: [UserRequestItem]
+    let summary: RequestsSummary
+}
+
+struct CancelRequestResponse: Codable, Sendable {
+    let success: Bool
+    let requestId: Int
+    let message: String
+
+    enum CodingKeys: String, CodingKey {
+        case success
+        case requestId = "request_id"
+        case message
+    }
+}

@@ -11,11 +11,13 @@ from app.clients.base import (
     ServiceUnavailableError,
 )
 from app.schemas.media import (
+    CancelRequestResponse,
     DeleteMediaResponse,
     MediaDetailResponse,
     MediaRequestPayload,
     MediaRequestResponse,
     MediaType,
+    RequestsResponse,
     SearchResponse,
 )
 from app.security import verify_app_token
@@ -128,5 +130,34 @@ async def delete_media(
             tmdb_id=media_id,
             delete_files=deleteFiles,
         )
+    except Exception as exc:  # noqa: BLE001
+        _raise_http_error(exc)
+
+
+@router.get("/requests", response_model=RequestsResponse)
+async def list_requests(
+    request: Request,
+    take: int = Query(50, ge=1, le=100, description="Número máximo de solicitudes a devolver"),
+    skip: int = Query(0, ge=0, description="Desplazamiento para paginación"),
+) -> RequestsResponse:
+    """Lista las películas y series solicitadas en Seerr junto a su estado actual."""
+    service = _get_media_service(request)
+    try:
+        return await service.list_requests(take=take, skip=skip)
+    except Exception as exc:  # noqa: BLE001
+        _raise_http_error(exc)
+
+
+@router.delete("/requests/{request_id}", response_model=CancelRequestResponse)
+async def cancel_request(
+    request: Request,
+    request_id: int,
+) -> CancelRequestResponse:
+    """Cancela o elimina una solicitud concreta en Seerr."""
+    if request_id <= 0:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="ID de solicitud inválido.")
+    service = _get_media_service(request)
+    try:
+        return await service.cancel_request(request_id)
     except Exception as exc:  # noqa: BLE001
         _raise_http_error(exc)

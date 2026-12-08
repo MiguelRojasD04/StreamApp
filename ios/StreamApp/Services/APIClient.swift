@@ -148,6 +148,23 @@ struct APIClient: Sendable {
         )
     }
 
+    func getRequests(take: Int = 50, skip: Int = 0) async throws -> RequestsResponse {
+        try await perform(
+            path: "/api/requests",
+            queryItems: [
+                URLQueryItem(name: "take", value: String(take)),
+                URLQueryItem(name: "skip", value: String(skip)),
+            ]
+        )
+    }
+
+    func cancelRequest(requestId: Int) async throws -> CancelRequestResponse {
+        try await perform(
+            method: "DELETE",
+            path: "/api/requests/\(requestId)"
+        )
+    }
+
     // MARK: - Downloads (Radarr + Sonarr + qBittorrent)
 
     func getDownloads(includeSeeding: Bool = false) async throws -> DownloadsResponse {

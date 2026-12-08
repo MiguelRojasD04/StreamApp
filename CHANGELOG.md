@@ -2,6 +2,13 @@
 
 Todos los cambios relevantes de **StreamApp** (App Nativa iOS SwiftUI + Backend BFF FastAPI) siguen [Versionado Semántico (SemVer)](https://semver.org/lang/es/).
 
+## [1.4.0] — 2026-12-08
+### Añadido
+- **Nueva pestaña `Pedidos` (Solicitudes):** muestra todas las películas y series solicitadas en Seerr con su estado en tiempo real (`Disponible`, `Parcial`, `Procesando`, `Pendiente`, `Rechazada`), póster, temporadas solicitadas, fecha relativa y usuario.
+- **Filtros rápidos y contadores** (`Todas`, `En proceso`, `Disponibles`) + acceso directo a la ficha de detalle para gestionar temporadas o eliminar por completo del servidor.
+- **Endpoints REST en el BFF:** `GET /api/requests` (enriquecido en paralelo con metadatos TMDB desde Seerr) y `DELETE /api/requests/{id}` para cancelar solicitudes concretas.
+- **Publicación directa del `.ipa` en GitHub Releases** (sin doble ZIP, descarga directa a Feather en iPhone).
+
 ## [1.3.0] — 2026-12-08
 ### Añadido
 - **Borrado completo del servidor (`DELETE /api/media/{movie|tv}/{id}`):** elimina películas/series de Radarr/Sonarr borrando los archivos del disco (`deleteFiles=true`), cancela descargas activas en cola/qBittorrent y limpia el registro en Seerr.

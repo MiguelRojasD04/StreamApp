@@ -478,3 +478,67 @@ def test_delete_download_with_delete_media_true() -> None:
         app.state.seerr_client.delete_media.assert_awaited_once_with(55)
 
 
+def test_list_and_cancel_requests() -> None:
+    app = create_app(_make_test_settings())
+    with TestClient(app) as client:
+        app.state.seerr_client.get_requests = AsyncMock(
+            return_value={
+                "results": [
+                    {
+                        "id": 501,
+                        "status": 2,
+                        "type": "tv",
+                        "createdAt": "2026-12-08T10:00:00.000Z",
+                        "media": {"id": 55, "tmdbId": 95396, "mediaType": "tv", "status": 4},
+                        "seasons": [{"seasonNumber": 1}, {"seasonNumber": 2}],
+                        "requestedBy": {"displayName": "Miguel"},
+                    },
+                    {
+                        "id": 502,
+                        "status": 1,
+                        "type": "movie",
+                        "createdAt": "2026-12-08T11:00:00.000Z",
+                        "media": {"id": 88, "tmdbId": 157336, "mediaType": "movie", "status": 2},
+                        "requestedBy": {"username": "miguel"},
+                    },
+                ]
+            }
+        )
+        app.state.seerr_client.get_tv = AsyncMock(
+            return_value={
+                "id": 95396,
+                "name": "Separación",
+                "firstAirDate": "2022-02-18",
+                "posterPath": "/sev.jpg",
+                "voteAverage": 8.4,
+            }
+        )
+        app.state.seerr_client.get_movie = AsyncMock(
+            return_value={
+                "id": 157336,
+                "title": "Interstellar",
+                "releaseDate": "2014-11-05",
+                "posterPath": "/int.jpg",
+                "voteAverage": 8.5,
+            }
+        )
+        app.state.seerr_client.delete_request = AsyncMock(return_value=None)
+
+        resp = client.get("/api/requests")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["summary"]["total_count"] == 2
+        assert body["summary"]["available_count"] == 1
+        assert body["summary"]["in_progress_count"] == 1
+        assert body["items"][0]["title"] == "Separación"
+        assert body["items"][0]["requested_seasons"] == [1, 2]
+        assert body["items"][0]["availability"] == "partially_available"
+        assert body["items"][1]["title"] == "Interstellar"
+        assert body["items"][1]["availability"] == "pending"
+
+        del_resp = client.delete("/api/requests/502")
+        assert del_resp.status_code == 200
+        app.state.seerr_client.delete_request.assert_awaited_once_with(502)
+
+
+

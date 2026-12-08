@@ -1,5 +1,6 @@
 """Servicio de búsqueda, detalle y solicitud de contenido vía Seerr."""
 
+import asyncio
 from typing import Any, Optional
 
 from app.clients.arr_client import ArrClient
@@ -7,6 +8,7 @@ from app.clients.base import ServiceClientError, ServiceNotFoundError
 from app.clients.qbittorrent_client import QBittorrentClient
 from app.clients.seerr_client import SeerrClient
 from app.schemas.media import (
+    CancelRequestResponse,
     DeleteMediaResponse,
     MediaAvailability,
     MediaDetailResponse,
@@ -14,8 +16,12 @@ from app.schemas.media import (
     MediaRequestResponse,
     MediaSearchItem,
     MediaType,
+    RequestState,
+    RequestsResponse,
+    RequestsSummary,
     SearchResponse,
     SeasonInfo,
+    UserRequestItem,
 )
 
 TMDB_POSTER_BASE = "https://image.tmdb.org/t/p/w342"
@@ -27,6 +33,13 @@ STATUS_MAP: dict[int, tuple[MediaAvailability, str]] = {
     3: ("processing", "Procesando"),
     2: ("pending", "Pendiente"),
     1: ("unavailable", "No disponible"),
+}
+
+REQUEST_STATUS_MAP: dict[int, tuple[RequestState, str]] = {
+    1: ("pending", "Pendiente"),
+    2: ("approved", "Aprobada"),
+    3: ("declined", "Rechazada"),
+    4: ("failed", "Error"),
 }
 
 AVAILABILITY_RANK: dict[MediaAvailability, int] = {
@@ -423,4 +436,141 @@ class MediaService:
             deleted_from_seerr=deleted_from_seerr,
             removed_queue_items=removed_queue_items,
             message=message,
+        )
+
+    async def list_requests(self, *, take: int = 50, skip: int = 0) -> RequestsResponse:
+        """Lista las solicitudes de Seerr enriquecidas en paralelo con título, año y póster."""
+        raw = await self.seerr.get_requests(take=take, skip=skip, filter_status="all", sort="added")
+        entries = [entry for entry in (raw.get("results") or []) if isinstance(entry, dict)]
+
+        # Recopilar pares únicos (media_type, tmdb_id) para consultar metadatos sin duplicados
+        unique_targets: list[tuple[MediaType, int]] = []
+        seen_targets: set[tuple[MediaType, int]] = set()
+        for entry in entries:
+            media_obj = entry.get("media") or {}
+            m_type = entry.get("type") or media_obj.get("mediaType")
+            tmdb_id = media_obj.get("tmdbId")
+            if m_type in ("movie", "tv") and isinstance(tmdb_id, int) and tmdb_id > 0:
+                key: tuple[MediaType, int] = (m_type, tmdb_id)
+                if key not in seen_targets:
+                    seen_targets.add(key)
+                    unique_targets.append(key)
+
+        semaphore = asyncio.Semaphore(8)
+
+        async def _fetch_meta(m_type: MediaType, tmdb_id: int) -> tuple[tuple[MediaType, int], dict[str, Any]]:
+            async with semaphore:
+                try:
+                    data = (
+                        await self.seerr.get_movie(tmdb_id)
+                        if m_type == "movie"
+                        else await self.seerr.get_tv(tmdb_id)
+                    )
+                    return ((m_type, tmdb_id), data if isinstance(data, dict) else {})
+                except ServiceClientError:
+                    return ((m_type, tmdb_id), {})
+
+        meta_pairs = await asyncio.gather(*(_fetch_meta(mt, tid) for mt, tid in unique_targets))
+        meta_by_key: dict[tuple[MediaType, int], dict[str, Any]] = dict(meta_pairs)
+
+        items: list[UserRequestItem] = []
+        for entry in entries:
+            req_id = entry.get("id")
+            media_obj = entry.get("media") or {}
+            m_type = entry.get("type") or media_obj.get("mediaType")
+            tmdb_id = media_obj.get("tmdbId")
+            if not isinstance(req_id, int) or m_type not in ("movie", "tv") or not isinstance(tmdb_id, int):
+                continue
+
+            meta = meta_by_key.get((m_type, tmdb_id), {})
+            if m_type == "movie":
+                title = meta.get("title") or meta.get("originalTitle") or f"Película #{tmdb_id}"
+                year = _extract_year(meta.get("releaseDate"))
+            else:
+                title = meta.get("name") or meta.get("originalName") or f"Serie #{tmdb_id}"
+                year = _extract_year(meta.get("firstAirDate"))
+
+            req_code = entry.get("status")
+            req_state, req_label = REQUEST_STATUS_MAP.get(
+                req_code if isinstance(req_code, int) else 1,
+                ("pending", "Pendiente"),
+            )
+
+            media_status_code = media_obj.get("status")
+            if media_status_code is None and isinstance(meta.get("mediaInfo"), dict):
+                media_status_code = meta["mediaInfo"].get("status")
+            availability, avail_label = _map_status(
+                media_status_code if isinstance(media_status_code, int) else None
+            )
+
+            # Si la solicitud aún está pendiente o aprobada pero Seerr marca status 1, mostrar Pendiente/Procesando
+            if availability == "unavailable":
+                if req_state == "approved":
+                    availability, avail_label = ("processing", "Procesando")
+                elif req_state == "pending":
+                    availability, avail_label = ("pending", "Pendiente")
+
+            seasons_nums = sorted(
+                {
+                    int(s["seasonNumber"])
+                    for s in (entry.get("seasons") or [])
+                    if isinstance(s, dict) and isinstance(s.get("seasonNumber"), int) and s["seasonNumber"] > 0
+                }
+            )
+
+            requested_by_obj = entry.get("requestedBy") or {}
+            requested_by = (
+                requested_by_obj.get("displayName")
+                or requested_by_obj.get("username")
+                or requested_by_obj.get("jellyfinUsername")
+                or requested_by_obj.get("email")
+            )
+
+            items.append(
+                UserRequestItem(
+                    request_id=req_id,
+                    media_id=tmdb_id,
+                    media_type=m_type,
+                    title=str(title),
+                    year=year,
+                    poster_url=_build_image_url(TMDB_POSTER_BASE, meta.get("posterPath")),
+                    backdrop_url=_build_image_url(TMDB_BACKDROP_BASE, meta.get("backdropPath")),
+                    rating=_round_rating(meta.get("voteAverage")),
+                    availability=availability,
+                    availability_label=avail_label,
+                    request_status=req_state,
+                    request_status_label=req_label,
+                    requested_seasons=seasons_nums,
+                    requested_by=str(requested_by).strip() if requested_by else None,
+                    created_at=entry.get("createdAt") or entry.get("updatedAt"),
+                    is_4k=bool(entry.get("is4k", False)),
+                )
+            )
+
+        available_count = sum(
+            1
+            for item in items
+            if item.request_status not in ("declined", "failed")
+            and item.availability in ("available", "partially_available")
+        )
+        declined_count = sum(1 for item in items if item.request_status in ("declined", "failed"))
+        in_progress_count = len(items) - available_count - declined_count
+
+        return RequestsResponse(
+            items=items,
+            summary=RequestsSummary(
+                total_count=len(items),
+                in_progress_count=max(0, in_progress_count),
+                available_count=available_count,
+                declined_count=declined_count,
+            ),
+        )
+
+    async def cancel_request(self, request_id: int) -> CancelRequestResponse:
+        """Cancela/elimina una solicitud concreta en Seerr."""
+        await self.seerr.delete_request(request_id)
+        return CancelRequestResponse(
+            success=True,
+            request_id=request_id,
+            message="Solicitud cancelada en Seerr.",
         )

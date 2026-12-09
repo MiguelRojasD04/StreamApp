@@ -33,6 +33,70 @@ enum MediaAvailability: String, Codable, Sendable, Hashable {
     }
 }
 
+enum DiagnosticStage: String, Codable, Sendable, Hashable {
+    case unreleased
+    case downloading
+    case stalled
+    case importBlocked = "import_blocked"
+    case missingRelease = "missing_release"
+    case unmonitored
+    case pendingApproval = "pending_approval"
+    case waitingSync = "waiting_sync"
+    case notInArr = "not_in_arr"
+    case complete
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        self = DiagnosticStage(rawValue: raw) ?? .missingRelease
+    }
+
+    var systemImage: String {
+        switch self {
+        case .downloading: return "arrow.down.circle.fill"
+        case .stalled: return "pause.circle.fill"
+        case .importBlocked: return "exclamationmark.triangle.fill"
+        case .missingRelease: return "magnifyingglass.circle.fill"
+        case .unreleased: return "calendar.badge.clock"
+        case .unmonitored: return "eye.slash.circle.fill"
+        case .pendingApproval: return "clock.badge.questionmark"
+        case .waitingSync: return "arrow.triangle.2.circlepath.circle.fill"
+        case .notInArr: return "questionmark.folder.fill"
+        case .complete: return "checkmark.circle.fill"
+        }
+    }
+}
+
+struct MediaDiagnostic: Codable, Sendable, Hashable {
+    let stage: DiagnosticStage
+    let headline: String
+    let detail: String
+    let missingEpisodes: [String]
+    let missingEpisodesTotal: Int
+    let downloadedEpisodesCount: Int
+    let airedEpisodesCount: Int
+    let upcomingEpisodesCount: Int
+    let nextAirDate: String?
+    let activeQueueCount: Int
+    let queueWarnings: [String]
+    let canTriggerSearch: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case stage
+        case headline
+        case detail
+        case missingEpisodes = "missing_episodes"
+        case missingEpisodesTotal = "missing_episodes_total"
+        case downloadedEpisodesCount = "downloaded_episodes_count"
+        case airedEpisodesCount = "aired_episodes_count"
+        case upcomingEpisodesCount = "upcoming_episodes_count"
+        case nextAirDate = "next_air_date"
+        case activeQueueCount = "active_queue_count"
+        case queueWarnings = "queue_warnings"
+        case canTriggerSearch = "can_trigger_search"
+    }
+}
+
 struct MediaSearchItem: Codable, Identifiable, Hashable, Sendable {
     let mediaId: Int
     let mediaType: MediaType
@@ -125,6 +189,7 @@ struct MediaDetailResponse: Codable, Identifiable, Sendable {
     let numberOfEpisodes: Int?
     let seasons: [SeasonInfo]
     let requestable: Bool
+    let diagnostic: MediaDiagnostic?
 
     var id: String { "\(mediaType.rawValue)-\(mediaId)" }
 
@@ -148,6 +213,7 @@ struct MediaDetailResponse: Codable, Identifiable, Sendable {
         case numberOfEpisodes = "number_of_episodes"
         case seasons
         case requestable
+        case diagnostic
     }
 }
 
@@ -190,6 +256,7 @@ struct DeleteMediaResponse: Codable, Sendable {
     let deletedFromArr: Bool
     let deletedFromSeerr: Bool
     let removedQueueItems: Int
+    let removedTorrents: Int?
     let message: String
 
     enum CodingKeys: String, CodingKey {
@@ -199,8 +266,15 @@ struct DeleteMediaResponse: Codable, Sendable {
         case deletedFromArr = "deleted_from_arr"
         case deletedFromSeerr = "deleted_from_seerr"
         case removedQueueItems = "removed_queue_items"
+        case removedTorrents = "removed_torrents"
         case message
     }
+}
+
+struct TriggerSearchResponse: Codable, Sendable {
+    let success: Bool
+    let service: String
+    let message: String
 }
 
 enum RequestState: String, Codable, Sendable, Hashable {
@@ -233,6 +307,8 @@ struct UserRequestItem: Codable, Identifiable, Hashable, Sendable {
     let requestedBy: String?
     let createdAt: String?
     let is4k: Bool
+    let statusStage: DiagnosticStage?
+    let statusReason: String?
 
     var id: Int { requestId }
 
@@ -270,6 +346,8 @@ struct UserRequestItem: Codable, Identifiable, Hashable, Sendable {
         case requestedBy = "requested_by"
         case createdAt = "created_at"
         case is4k = "is_4k"
+        case statusStage = "status_stage"
+        case statusReason = "status_reason"
     }
 }
 

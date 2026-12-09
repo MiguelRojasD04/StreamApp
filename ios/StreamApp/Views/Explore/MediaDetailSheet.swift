@@ -14,6 +14,7 @@ struct MediaDetailSheet: View {
     @State private var isLoading: Bool = true
     @State private var isSubmitting: Bool = false
     @State private var isDeletingMedia: Bool = false
+    @State private var isSearchingArr: Bool = false
     @State private var showDeleteConfirmation: Bool = false
     @State private var errorMessage: String?
     @State private var selectedSeasons: Set<Int> = []
@@ -178,6 +179,11 @@ struct MediaDetailSheet: View {
                         }
                     }
 
+                    // Diagnóstico en tiempo real: explica exactamente por qué está en Procesando / qué falta
+                    if let diag = detail.diagnostic {
+                        diagnosticCard(diag, detail: detail)
+                    }
+
                     // Tagline editorial si existe
                     if let tagline = detail.tagline, !tagline.isEmpty {
                         Text("“\(tagline)”")
@@ -250,7 +256,7 @@ struct MediaDetailSheet: View {
             Button("Cancelar", role: .cancel) {}
         } message: {
             Text(
-                "Se borrará de \(detail.mediaType == .movie ? "Radarr" : "Sonarr"), se eliminarán todos sus archivos del disco y descargas activas en qBittorrent, y se limpiará en Seerr."
+                "Se borrará de \(detail.mediaType == .movie ? "Radarr" : "Sonarr") junto a sus archivos en disco, se eliminarán TODOS sus torrents (activos y en seeding) de qBittorrent y se limpiará en Seerr."
             )
         }
     }
@@ -388,6 +394,148 @@ struct MediaDetailSheet: View {
     }
 
     @ViewBuilder
+    private func diagnosticCard(_ diag: MediaDiagnostic, detail: MediaDetailResponse) -> some View {
+        let tint = diagnosticTint(diag.stage)
+        let arrName = detail.mediaType == .movie ? "Radarr" : "Sonarr"
+
+        VStack(alignment: .leading, spacing: 11) {
+            HStack(alignment: .top, spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(tint.opacity(0.18))
+                        .frame(width: 34, height: 34)
+                    Image(systemName: diag.stage.systemImage)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(tint)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("ESTADO EN EL SERVIDOR")
+                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                        .tracking(0.6)
+                        .foregroundStyle(tint)
+
+                    Text(diag.headline)
+                        .font(.system(.subheadline, design: .default).weight(.bold))
+                        .foregroundStyle(.white)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            Text(diag.detail)
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.82))
+                .lineSpacing(3)
+                .fixedSize(horizontal: false, vertical: true)
+
+            // Contadores de episodios para series
+            if detail.mediaType == .tv && (diag.airedEpisodesCount > 0 || diag.upcomingEpisodesCount > 0) {
+                HStack(spacing: 8) {
+                    Label("\(diag.downloadedEpisodesCount)/\(diag.airedEpisodesCount) emitidos", systemImage: "checkmark.circle.fill")
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.88))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Color.white.opacity(0.08), in: Capsule())
+
+                    if diag.upcomingEpisodesCount > 0 {
+                        Label("\(diag.upcomingEpisodesCount) por emitir", systemImage: "calendar")
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .foregroundStyle(Color(red: 0.64, green: 0.66, blue: 1.0))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(AppleTheme.indigo.opacity(0.18), in: Capsule())
+                    }
+                }
+            }
+
+            // Episodios exactos que faltan (ej. S02E05, S02E06...)
+            if !diag.missingEpisodes.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("FALTAN POR DESCARGAR")
+                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                        .tracking(0.6)
+                        .foregroundStyle(.secondary)
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(diag.missingEpisodes, id: \.self) { code in
+                                Text(code)
+                                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(AppleTheme.orange)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(AppleTheme.orange.opacity(0.15), in: Capsule())
+                            }
+                            if diag.missingEpisodesTotal > diag.missingEpisodes.count {
+                                Text("+\(diag.missingEpisodesTotal - diag.missingEpisodes.count) más")
+                                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Color.white.opacity(0.08), in: Capsule())
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Avisos específicos de importación en cola
+            if !diag.queueWarnings.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(diag.queueWarnings, id: \.self) { msg in
+                        Text("• \(msg)")
+                            .font(.caption2)
+                            .foregroundStyle(AppleTheme.orange)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+
+            // Botón de acción directa para relanzar la búsqueda en Radarr/Sonarr
+            if diag.canTriggerSearch {
+                Button {
+                    Haptics.medium()
+                    Task { await triggerManualSearch(detail) }
+                } label: {
+                    HStack(spacing: 6) {
+                        if isSearchingArr {
+                            ProgressView().tint(.white).controlSize(.small)
+                            Text("Buscando en \(arrName)...")
+                        } else {
+                            Image(systemName: "magnifyingglass")
+                            Text("Buscar ahora en \(arrName)")
+                        }
+                    }
+                    .font(.system(.caption, design: .rounded).weight(.bold))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background(tint.opacity(0.85), in: Capsule())
+                }
+                .buttonStyle(AppleScaleButtonStyle(pressedScale: 0.96))
+                .disabled(isSearchingArr || isDeletingMedia)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .appleCard(cornerRadius: 18, borderTint: tint)
+    }
+
+    private func diagnosticTint(_ stage: DiagnosticStage) -> Color {
+        switch stage {
+        case .downloading: return AppleTheme.cyan
+        case .importBlocked, .notInArr: return AppleTheme.red
+        case .stalled, .missingRelease, .unmonitored, .pendingApproval: return AppleTheme.orange
+        case .unreleased: return AppleTheme.indigo
+        case .waitingSync, .complete: return AppleTheme.green
+        }
+    }
+
+    @ViewBuilder
     private func deleteFromServerSection(_ detail: MediaDetailResponse) -> some View {
         let arrName = detail.mediaType == .movie ? "Radarr" : "Sonarr"
         let noun = detail.mediaType == .movie ? "película" : "serie"
@@ -418,7 +566,7 @@ struct MediaDetailSheet: View {
                         Text(isDeletingMedia ? "Eliminando del servidor..." : "Eliminar \(noun) del servidor")
                             .font(.system(.subheadline, design: .default).weight(.semibold))
                             .foregroundStyle(AppleTheme.red)
-                        Text("Borra archivos en disco (\(arrName)), descargas activas y Seerr.")
+                        Text("Borra archivos en disco (\(arrName)), TODOS los torrents en qBittorrent y Seerr.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -616,6 +764,24 @@ struct MediaDetailSheet: View {
             toast.show(response.message, style: .success)
             onRequested()
             await loadDetail()
+        } catch {
+            toast.show(error.localizedDescription, style: .error)
+        }
+    }
+
+    private func triggerManualSearch(_ detail: MediaDetailResponse) async {
+        guard let client = settings.makeAPIClient() else {
+            toast.show(APIError.invalidServerURL.localizedDescription, style: .error)
+            return
+        }
+
+        isSearchingArr = true
+        defer { isSearchingArr = false }
+
+        do {
+            let response = try await client.triggerMediaSearch(type: detail.mediaType, id: detail.mediaId)
+            toast.show(response.message, style: .success, duration: .seconds(4))
+            onRequested()
         } catch {
             toast.show(error.localizedDescription, style: .error)
         }

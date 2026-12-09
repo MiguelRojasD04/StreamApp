@@ -18,6 +18,7 @@ from app.schemas.downloads import (
     DownloadState,
     ServiceStatusNote,
 )
+from app.services.qbit_cleaner import collect_hashes_from_records, purge_torrents_from_qbit
 
 # Patrones para inferir idiomas cuando Radarr/Sonarr devuelve languages vacío
 LANGUAGE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
@@ -747,6 +748,8 @@ class DownloadsService:
 
             arr_media_id: Optional[int] = None
             tmdb_id: Optional[int] = None
+            titles: list[str] = []
+            year: Optional[str] = None
             hashes_to_clean: set[str] = set()
             all_queue_ids = list(queue_ids)
 
@@ -767,14 +770,20 @@ class DownloadsService:
                             movie_obj = rec.get("movie") or {}
                             if isinstance(movie_obj.get("tmdbId"), int):
                                 tmdb_id = int(movie_obj["tmdbId"])
+                            if isinstance(movie_obj.get("title"), str) and movie_obj["title"].strip():
+                                titles.append(movie_obj["title"].strip())
+                            if isinstance(movie_obj.get("year"), int):
+                                year = str(movie_obj["year"])
                         else:
                             if isinstance(rec.get("seriesId"), int):
                                 arr_media_id = int(rec["seriesId"])
                             series_obj = rec.get("series") or {}
                             if isinstance(series_obj.get("tmdbId"), int):
                                 tmdb_id = int(series_obj["tmdbId"])
+                            if isinstance(series_obj.get("title"), str) and series_obj["title"].strip():
+                                titles.append(series_obj["title"].strip())
 
-                    # Si se va a borrar la película/serie completa, incluir todas sus descargas activas en cola
+                    # Si se va a borrar la película/serie completa, incluir todas sus descargas activas + historial completo
                     if delete_media and arr_media_id is not None:
                         id_key = "movieId" if source == "radarr" else "seriesId"
                         for rec in current_queue:
@@ -785,6 +794,16 @@ class DownloadsService:
                                 dl_hash = str(rec.get("downloadId") or "").strip().lower()
                                 if dl_hash:
                                     hashes_to_clean.add(dl_hash)
+
+                        try:
+                            history = (
+                                await self.radarr.get_movie_history(arr_media_id)
+                                if source == "radarr"
+                                else await self.sonarr.get_series_history(arr_media_id)
+                            )
+                            hashes_to_clean.update(collect_hashes_from_records(history))
+                        except ServiceClientError:
+                            pass
                 except ServiceClientError:
                     pass
 
@@ -794,16 +813,24 @@ class DownloadsService:
                 blocklist=blocklist,
             )
 
-            # Limpieza adicional directa en qBittorrent para evitar archivos/torrents huérfanos
-            if effective_remove_client and hashes_to_clean and self.qbit.is_configured:
-                try:
-                    await self.qbit.delete_torrents("|".join(sorted(hashes_to_clean)), delete_files=True)
-                except ServiceClientError:
-                    pass
+            # Purga exhaustiva en qBittorrent (activos + seeding del historial + respaldo por nombre)
+            removed_torrents = 0
+            if effective_remove_client and self.qbit.is_configured:
+                removed_torrents = await purge_torrents_from_qbit(
+                    self.qbit,
+                    known_hashes=hashes_to_clean,
+                    media_type="movie" if source == "radarr" else "tv",
+                    titles=titles if delete_media else [],
+                    year=year,
+                    delete_files=True,
+                )
 
             actions: list[str] = ["eliminada de la cola"]
             if effective_remove_client:
-                actions.append("archivos borrados en qBittorrent")
+                if removed_torrents > 0:
+                    actions.append(f"{removed_torrents} torrent(s) borrados en qBittorrent")
+                else:
+                    actions.append("archivos borrados en qBittorrent")
             if blocklist:
                 actions.append("añadida a blocklist")
 
@@ -848,6 +875,7 @@ class DownloadsService:
                 remove_from_client=effective_remove_client,
                 blocklist=blocklist,
                 delete_media=delete_media,
+                removed_torrents=removed_torrents,
                 message=f"Descarga en {source.capitalize()} {', '.join(actions)}.",
             )
 

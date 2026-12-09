@@ -2,6 +2,15 @@
 
 Todos los cambios relevantes de **StreamApp** (App Nativa iOS SwiftUI + Backend BFF FastAPI) siguen [Versionado Semántico (SemVer)](https://semver.org/lang/es/).
 
+## [1.5.0] — 2026-12-09
+### Añadido
+- **Diagnóstico inteligente de `Procesando` (¿qué falta?):**
+  - En la ficha de detalle (`GET /api/media/{movie|tv}/{id}`) se muestra ahora un bloque **Estado en el servidor** que indica el motivo exacto: descargando (`%` + velocidad), atascada al importar (`statusMessages`), sin fuentes en qBittorrent, aún no estrenada en digital/emisión, sin release válido en indexadores, episodios exactos faltantes (`S02E05`, `S02E06`...) o ya descargada esperando sincronización con Jellyfin.
+  - En cada tarjeta de la pestaña **Pedidos** (`GET /api/requests`) aparece directamente el motivo resumido de por qué sigue en proceso.
+  - Nuevo endpoint `POST /api/media/{movie|tv}/{id}/search` y botón **«Buscar ahora en Radarr / Sonarr»** en iOS para relanzar la búsqueda manual con un toque.
+### Mejorado
+- **Borrado total exhaustivo en qBittorrent (incluyendo torrents en seeding/completados):** al eliminar una película o serie (desde la ficha o desde Descargas con `deleteMedia=true`), el BFF consulta tanto la cola activa como el **historial completo** de Radarr/Sonarr (`/api/v3/history/movie` y `/api/v3/history/series`) y un respaldo por nombre/categoría para purgar **todos** los torrents asociados y sus archivos del disco en qBittorrent (`deleteFiles=true`).
+
 ## [1.4.0] — 2026-12-08
 ### Añadido
 - **Nueva pestaña `Pedidos` (Solicitudes):** muestra todas las películas y series solicitadas en Seerr con su estado en tiempo real (`Disponible`, `Parcial`, `Procesando`, `Pendiente`, `Rechazada`), póster, temporadas solicitadas, fecha relativa y usuario.

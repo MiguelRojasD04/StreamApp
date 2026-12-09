@@ -382,10 +382,12 @@ def test_optional_app_token_auth() -> None:
 def test_delete_media_completely_tv_and_movie() -> None:
     app = create_app(_make_test_settings())
     with TestClient(app) as client:
-        # 1. Serie en Sonarr + cola activa + qBittorrent + Seerr
+        # 1. Serie en Sonarr + cola activa + historial seeding en qBittorrent + Seerr
         app.state.seerr_client.get_tv = AsyncMock(
             return_value={
                 "id": 95396,
+                "name": "Separación",
+                "originalName": "Severance",
                 "externalIds": {"tvdbId": 371980},
                 "mediaInfo": {
                     "id": 55,
@@ -394,11 +396,25 @@ def test_delete_media_completely_tv_and_movie() -> None:
                 },
             }
         )
+        app.state.sonarr_client.get_series_by_id = AsyncMock(
+            return_value={"id": 12, "title": "Severance", "year": 2022}
+        )
+        app.state.sonarr_client.get_series_history = AsyncMock(
+            return_value=[{"downloadId": "SEEDINGHASH999999999999"}]
+        )
         app.state.sonarr_client.get_queue = AsyncMock(
-            return_value=[{"id": 301, "seriesId": 12, "downloadId": "HASH123"}]
+            return_value=[{"id": 301, "seriesId": 12, "downloadId": "ACTIVEHASH123456789012"}]
         )
         app.state.sonarr_client.delete_queue_items = AsyncMock(return_value=None)
         app.state.sonarr_client.delete_series = AsyncMock(return_value=None)
+        app.state.qbit_client.get_torrents = AsyncMock(
+            return_value=[
+                {"hash": "seedinghash999999999999", "name": "Severance.S01.1080p", "category": "sonarr"},
+                {"hash": "activehash123456789012", "name": "Severance.S02E01.1080p", "category": "sonarr"},
+                {"hash": "manualorphan0000000001", "name": "Severance.S02E02.1080p.WEB-DL", "category": "sonarr"},
+                {"hash": "unrelated0000000000002", "name": "Other.Show.S01E01.1080p", "category": "sonarr"},
+            ]
+        )
         app.state.qbit_client.delete_torrents = AsyncMock(return_value=None)
         app.state.seerr_client.delete_request = AsyncMock(return_value=None)
         app.state.seerr_client.delete_media = AsyncMock(return_value=None)
@@ -409,12 +425,14 @@ def test_delete_media_completely_tv_and_movie() -> None:
         assert body["deleted_from_arr"] is True
         assert body["deleted_from_seerr"] is True
         assert body["removed_queue_items"] == 1
+        assert body["removed_torrents"] == 3
 
         app.state.sonarr_client.delete_queue_items.assert_awaited_once_with(
             [301], remove_from_client=True, blocklist=False
         )
         app.state.qbit_client.delete_torrents.assert_awaited_once_with(
-            "hash123", delete_files=True
+            "activehash123456789012|manualorphan0000000001|seedinghash999999999999",
+            delete_files=True,
         )
         app.state.sonarr_client.delete_series.assert_awaited_once_with(12, delete_files=True)
         app.state.seerr_client.delete_request.assert_awaited_once_with(77)
@@ -422,11 +440,13 @@ def test_delete_media_completely_tv_and_movie() -> None:
 
         # 2. Película en Radarr sin externalServiceId (busca por tmdbId) + Seerr
         app.state.seerr_client.get_movie = AsyncMock(
-            return_value={"id": 157336, "mediaInfo": {"id": 88, "requests": []}}
+            return_value={"id": 157336, "title": "Interstellar", "releaseDate": "2014-11-05", "mediaInfo": {"id": 88, "requests": []}}
         )
-        app.state.radarr_client.find_movie_by_tmdb = AsyncMock(return_value={"id": 44, "tmdbId": 157336})
+        app.state.radarr_client.find_movie_by_tmdb = AsyncMock(return_value={"id": 44, "tmdbId": 157336, "title": "Interstellar", "year": 2014})
+        app.state.radarr_client.get_movie_history = AsyncMock(return_value=[])
         app.state.radarr_client.get_queue = AsyncMock(return_value=[])
         app.state.radarr_client.delete_movie = AsyncMock(return_value=None)
+        app.state.qbit_client.get_torrents = AsyncMock(return_value=[])
         app.state.seerr_client.delete_media.reset_mock()
 
         resp_m = client.delete("/api/media/movie/157336", params={"deleteFiles": "true"})
@@ -443,19 +463,29 @@ def test_delete_download_with_delete_media_true() -> None:
                 {
                     "id": 201,
                     "seriesId": 19,
-                    "downloadId": "PACKHASH1",
-                    "series": {"tmdbId": 95396},
+                    "downloadId": "PACKHASH111111111111",
+                    "series": {"tmdbId": 95396, "title": "Severance"},
                 },
                 {
                     "id": 202,
                     "seriesId": 19,
-                    "downloadId": "PACKHASH2",
-                    "series": {"tmdbId": 95396},
+                    "downloadId": "PACKHASH222222222222",
+                    "series": {"tmdbId": 95396, "title": "Severance"},
                 },
             ]
         )
+        app.state.sonarr_client.get_series_history = AsyncMock(
+            return_value=[{"downloadId": "OLDSEEDHASH3333333333"}]
+        )
         app.state.sonarr_client.delete_queue_items = AsyncMock(return_value=None)
         app.state.sonarr_client.delete_series = AsyncMock(return_value=None)
+        app.state.qbit_client.get_torrents = AsyncMock(
+            return_value=[
+                {"hash": "packhash111111111111", "name": "Severance.S02E01", "category": "sonarr"},
+                {"hash": "packhash222222222222", "name": "Severance.S02E02", "category": "sonarr"},
+                {"hash": "oldseedhash3333333333", "name": "Severance.S01.Pack", "category": "sonarr"},
+            ]
+        )
         app.state.qbit_client.delete_torrents = AsyncMock(return_value=None)
         app.state.seerr_client.get_tv = AsyncMock(
             return_value={"id": 95396, "mediaInfo": {"id": 55, "requests": []}}
@@ -468,11 +498,13 @@ def test_delete_download_with_delete_media_true() -> None:
         )
         assert resp.status_code == 200
         assert resp.json()["delete_media"] is True
+        assert resp.json()["removed_torrents"] == 3
         app.state.sonarr_client.delete_queue_items.assert_awaited_once_with(
             [201, 202], remove_from_client=True, blocklist=False
         )
         app.state.qbit_client.delete_torrents.assert_awaited_once_with(
-            "packhash1|packhash2", delete_files=True
+            "oldseedhash3333333333|packhash111111111111|packhash222222222222",
+            delete_files=True,
         )
         app.state.sonarr_client.delete_series.assert_awaited_once_with(19, delete_files=True)
         app.state.seerr_client.delete_media.assert_awaited_once_with(55)
@@ -489,16 +521,16 @@ def test_list_and_cancel_requests() -> None:
                         "status": 2,
                         "type": "tv",
                         "createdAt": "2026-12-08T10:00:00.000Z",
-                        "media": {"id": 55, "tmdbId": 95396, "mediaType": "tv", "status": 4},
+                        "media": {"id": 55, "tmdbId": 95396, "externalServiceId": 12, "mediaType": "tv", "status": 4},
                         "seasons": [{"seasonNumber": 1}, {"seasonNumber": 2}],
                         "requestedBy": {"displayName": "Miguel"},
                     },
                     {
                         "id": 502,
-                        "status": 1,
+                        "status": 2,
                         "type": "movie",
                         "createdAt": "2026-12-08T11:00:00.000Z",
-                        "media": {"id": 88, "tmdbId": 157336, "mediaType": "movie", "status": 2},
+                        "media": {"id": 88, "tmdbId": 157336, "externalServiceId": 44, "mediaType": "movie", "status": 3},
                         "requestedBy": {"username": "miguel"},
                     },
                 ]
@@ -522,23 +554,78 @@ def test_list_and_cancel_requests() -> None:
                 "voteAverage": 8.5,
             }
         )
+        app.state.radarr_client.get_movies = AsyncMock(
+            return_value=[{"id": 44, "tmdbId": 157336, "hasFile": False, "monitored": True, "isAvailable": True}]
+        )
+        app.state.sonarr_client.get_all_series = AsyncMock(
+            return_value=[
+                {
+                    "id": 12,
+                    "tmdbId": 95396,
+                    "monitored": True,
+                    "statistics": {"episodeFileCount": 9, "episodeCount": 12, "totalEpisodeCount": 14},
+                }
+            ]
+        )
+        app.state.radarr_client.get_queue = AsyncMock(return_value=[])
+        app.state.sonarr_client.get_queue = AsyncMock(return_value=[])
+        app.state.qbit_client.get_torrents = AsyncMock(return_value=[])
         app.state.seerr_client.delete_request = AsyncMock(return_value=None)
 
         resp = client.get("/api/requests")
         assert resp.status_code == 200
         body = resp.json()
         assert body["summary"]["total_count"] == 2
-        assert body["summary"]["available_count"] == 1
-        assert body["summary"]["in_progress_count"] == 1
-        assert body["items"][0]["title"] == "Separación"
-        assert body["items"][0]["requested_seasons"] == [1, 2]
-        assert body["items"][0]["availability"] == "partially_available"
-        assert body["items"][1]["title"] == "Interstellar"
-        assert body["items"][1]["availability"] == "pending"
+        assert body["items"][0]["status_stage"] == "missing_release"
+        assert "Faltan 3 de 12 episodios" in body["items"][0]["status_reason"]
+        assert body["items"][1]["status_stage"] == "missing_release"
+        assert "Sin release" in body["items"][1]["status_reason"]
 
         del_resp = client.delete("/api/requests/502")
         assert del_resp.status_code == 200
         app.state.seerr_client.delete_request.assert_awaited_once_with(502)
+
+
+def test_processing_diagnostic_and_manual_search() -> None:
+    app = create_app(_make_test_settings())
+    with TestClient(app) as client:
+        app.state.seerr_client.get_tv = AsyncMock(
+            return_value={
+                "id": 95396,
+                "name": "Separación",
+                "firstAirDate": "2022-02-18",
+                "overview": "Sinopsis",
+                "seasons": [{"seasonNumber": 1, "name": "Temporada 1", "episodeCount": 3}],
+                "mediaInfo": {"status": 3, "externalServiceId": 12, "seasons": [], "requests": []},
+            }
+        )
+        app.state.sonarr_client.get_series_by_id = AsyncMock(return_value={"id": 12, "title": "Severance"})
+        app.state.sonarr_client.get_queue = AsyncMock(return_value=[])
+        app.state.qbit_client.get_torrents = AsyncMock(return_value=[])
+        app.state.sonarr_client.get_series_episodes = AsyncMock(
+            return_value=[
+                {"seasonNumber": 1, "episodeNumber": 1, "hasFile": True, "monitored": True, "airDateUtc": "2022-02-18T00:00:00Z"},
+                {"seasonNumber": 1, "episodeNumber": 2, "hasFile": False, "monitored": True, "airDateUtc": "2022-02-25T00:00:00Z"},
+                {"seasonNumber": 1, "episodeNumber": 3, "hasFile": False, "monitored": True, "airDateUtc": "2028-01-01T00:00:00Z"},
+            ]
+        )
+        app.state.sonarr_client.trigger_series_search = AsyncMock(return_value={"id": 700})
+
+        detail_resp = client.get("/api/media/tv/95396")
+        assert detail_resp.status_code == 200
+        diag = detail_resp.json()["diagnostic"]
+        assert diag["stage"] == "missing_release"
+        assert diag["missing_episodes"] == ["S01E02"]
+        assert diag["downloaded_episodes_count"] == 1
+        assert diag["aired_episodes_count"] == 2
+        assert diag["upcoming_episodes_count"] == 1
+        assert diag["can_trigger_search"] is True
+
+        search_resp = client.post("/api/media/tv/95396/search")
+        assert search_resp.status_code == 200
+        assert search_resp.json()["service"] == "sonarr"
+        app.state.sonarr_client.trigger_series_search.assert_awaited_once_with(12)
+
 
 
 

@@ -84,4 +84,5 @@ class DeleteDownloadResponse(BaseModel):
     remove_from_client: bool = True
     blocklist: bool = False
     delete_media: bool = False
+    removed_torrents: int = 0
     message: str

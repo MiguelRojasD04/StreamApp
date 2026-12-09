@@ -11,6 +11,35 @@ MediaAvailability = Literal[
     "pending",
     "unavailable",
 ]
+DiagnosticStage = Literal[
+    "unreleased",
+    "downloading",
+    "stalled",
+    "import_blocked",
+    "missing_release",
+    "unmonitored",
+    "pending_approval",
+    "waiting_sync",
+    "not_in_arr",
+    "complete",
+]
+
+
+class MediaDiagnostic(BaseModel):
+    """Explica con exactitud por qué un título está en Procesando/Pendiente y qué falta."""
+
+    stage: DiagnosticStage
+    headline: str
+    detail: str
+    missing_episodes: list[str] = Field(default_factory=list)
+    missing_episodes_total: int = 0
+    downloaded_episodes_count: int = 0
+    aired_episodes_count: int = 0
+    upcoming_episodes_count: int = 0
+    next_air_date: Optional[str] = None
+    active_queue_count: int = 0
+    queue_warnings: list[str] = Field(default_factory=list)
+    can_trigger_search: bool = False
 
 
 class MediaSearchItem(BaseModel):
@@ -75,6 +104,7 @@ class MediaDetailResponse(BaseModel):
     number_of_episodes: Optional[int] = None
     seasons: list[SeasonInfo] = Field(default_factory=list)
     requestable: bool = True
+    diagnostic: Optional[MediaDiagnostic] = None
 
 
 class MediaRequestPayload(BaseModel):
@@ -106,6 +136,15 @@ class DeleteMediaResponse(BaseModel):
     deleted_from_arr: bool = False
     deleted_from_seerr: bool = False
     removed_queue_items: int = 0
+    removed_torrents: int = 0
+    message: str
+
+
+class TriggerSearchResponse(BaseModel):
+    """Confirmación tras lanzar una búsqueda manual en Radarr o Sonarr."""
+
+    success: bool = True
+    service: str
     message: str
 
 
@@ -131,6 +170,8 @@ class UserRequestItem(BaseModel):
     requested_by: Optional[str] = None
     created_at: Optional[str] = None
     is_4k: bool = False
+    status_stage: Optional[DiagnosticStage] = None
+    status_reason: Optional[str] = None
 
 
 class RequestsSummary(BaseModel):

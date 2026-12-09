@@ -148,6 +148,13 @@ struct APIClient: Sendable {
         )
     }
 
+    func triggerMediaSearch(type: MediaType, id: Int) async throws -> TriggerSearchResponse {
+        try await perform(
+            method: "POST",
+            path: "/api/media/\(type.rawValue)/\(id)/search"
+        )
+    }
+
     func getRequests(take: Int = 50, skip: Int = 0) async throws -> RequestsResponse {
         try await perform(
             path: "/api/requests",

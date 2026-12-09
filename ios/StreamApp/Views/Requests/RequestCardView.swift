@@ -68,6 +68,22 @@ struct RequestCardView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
 
+                if let reason = item.statusReason, !reason.isEmpty {
+                    let tint = reasonTint(item.statusStage)
+                    HStack(spacing: 5) {
+                        Image(systemName: item.statusStage?.systemImage ?? "info.circle.fill")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text(reason)
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    }
+                    .foregroundStyle(tint)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+
                 Spacer(minLength: 0)
 
                 HStack(spacing: 8) {
@@ -99,6 +115,17 @@ struct RequestCardView: View {
         .padding(12)
         .appleCard(cornerRadius: 20, borderTint: item.isDeclinedOrFailed ? AppleTheme.red : nil)
         .shadow(color: .black.opacity(0.32), radius: 10, y: 5)
+    }
+
+    private func reasonTint(_ stage: DiagnosticStage?) -> Color {
+        switch stage {
+        case .downloading: return AppleTheme.cyan
+        case .importBlocked, .notInArr: return AppleTheme.red
+        case .stalled, .missingRelease, .unmonitored, .pendingApproval: return AppleTheme.orange
+        case .unreleased: return Color(red: 0.64, green: 0.66, blue: 1.0)
+        case .waitingSync, .complete: return AppleTheme.green
+        case .none: return AppleTheme.orange
+        }
     }
 
     @ViewBuilder

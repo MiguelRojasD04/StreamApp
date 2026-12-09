@@ -197,6 +197,30 @@ class ArrClient:
             return data
         return None
 
+    async def get_movies(self) -> list[dict[str, Any]]:
+        """Obtiene el catálogo completo de películas en Radarr."""
+        data = await self._request("GET", "/api/v3/movie")
+        return [item for item in data if isinstance(item, dict)] if isinstance(data, list) else []
+
+    async def get_movie_by_id(self, movie_id: int) -> Optional[dict[str, Any]]:
+        """Obtiene una película concreta en Radarr por su ID interno."""
+        data = await self._request("GET", f"/api/v3/movie/{movie_id}")
+        return data if isinstance(data, dict) else None
+
+    async def get_movie_history(self, movie_id: int) -> list[dict[str, Any]]:
+        """Obtiene el historial de descargas/importaciones de una película (incluye downloadId)."""
+        data = await self._request("GET", "/api/v3/history/movie", params={"movieId": movie_id})
+        return [item for item in data if isinstance(item, dict)] if isinstance(data, list) else []
+
+    async def trigger_movie_search(self, movie_id: int) -> dict[str, Any]:
+        """Lanza una búsqueda manual inmediata de la película en Radarr."""
+        data = await self._request(
+            "POST",
+            "/api/v3/command",
+            json={"name": "MoviesSearch", "movieIds": [movie_id]},
+        )
+        return data if isinstance(data, dict) else {}
+
     async def delete_movie(
         self,
         movie_id: int,
@@ -214,26 +238,60 @@ class ArrClient:
             },
         )
 
+    async def get_all_series(self) -> list[dict[str, Any]]:
+        """Obtiene el catálogo completo de series en Sonarr."""
+        data = await self._request("GET", "/api/v3/series")
+        return [item for item in data if isinstance(item, dict)] if isinstance(data, list) else []
+
+    async def get_series_by_id(self, series_id: int) -> Optional[dict[str, Any]]:
+        """Obtiene una serie concreta en Sonarr por su ID interno."""
+        data = await self._request("GET", f"/api/v3/series/{series_id}")
+        return data if isinstance(data, dict) else None
+
+    async def get_series_episodes(self, series_id: int) -> list[dict[str, Any]]:
+        """Lista todos los episodios de una serie en Sonarr para detectar cuáles faltan."""
+        data = await self._request("GET", "/api/v3/episode", params={"seriesId": series_id})
+        return [item for item in data if isinstance(item, dict)] if isinstance(data, list) else []
+
+    async def get_series_history(self, series_id: int) -> list[dict[str, Any]]:
+        """Obtiene el historial de descargas/importaciones de una serie (incluye todos los downloadId)."""
+        data = await self._request("GET", "/api/v3/history/series", params={"seriesId": series_id})
+        return [item for item in data if isinstance(item, dict)] if isinstance(data, list) else []
+
+    async def trigger_series_search(self, series_id: int) -> dict[str, Any]:
+        """Lanza una búsqueda manual inmediata de episodios faltantes en Sonarr."""
+        data = await self._request(
+            "POST",
+            "/api/v3/command",
+            json={"name": "SeriesSearch", "seriesId": series_id},
+        )
+        return data if isinstance(data, dict) else {}
+
     async def find_series(
         self,
         *,
         tvdb_id: Optional[int] = None,
         tmdb_id: Optional[int] = None,
+        titles: Optional[list[str]] = None,
     ) -> Optional[dict[str, Any]]:
-        """Busca una serie en Sonarr por TVDB ID o TMDB ID."""
+        """Busca una serie en Sonarr por TVDB ID, TMDB ID o título normalizado."""
         if tvdb_id:
             data = await self._request("GET", "/api/v3/series", params={"tvdbId": tvdb_id})
             if isinstance(data, list) and data and isinstance(data[0], dict):
                 return data[0]
 
-        all_series = await self._request("GET", "/api/v3/series")
-        if isinstance(all_series, list):
+        all_series = await self.get_all_series()
+        for entry in all_series:
+            if tvdb_id and entry.get("tvdbId") == tvdb_id:
+                return entry
+            if tmdb_id and entry.get("tmdbId") == tmdb_id:
+                return entry
+
+        if titles:
+            norm_targets = {t.strip().lower() for t in titles if t and t.strip()}
             for entry in all_series:
-                if not isinstance(entry, dict):
-                    continue
-                if tvdb_id and entry.get("tvdbId") == tvdb_id:
-                    return entry
-                if tmdb_id and entry.get("tmdbId") == tmdb_id:
+                entry_title = str(entry.get("title") or "").strip().lower()
+                if entry_title and entry_title in norm_targets:
                     return entry
         return None
 

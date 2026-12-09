@@ -1,6 +1,7 @@
-"""Servicio de búsqueda, detalle y solicitud de contenido vía Seerr."""
+"""Servicio de búsqueda, detalle, diagnóstico de estado, solicitudes y borrado completo."""
 
 import asyncio
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from app.clients.arr_client import ArrClient
@@ -10,8 +11,10 @@ from app.clients.seerr_client import SeerrClient
 from app.schemas.media import (
     CancelRequestResponse,
     DeleteMediaResponse,
+    DiagnosticStage,
     MediaAvailability,
     MediaDetailResponse,
+    MediaDiagnostic,
     MediaRequestPayload,
     MediaRequestResponse,
     MediaSearchItem,
@@ -21,8 +24,11 @@ from app.schemas.media import (
     RequestsSummary,
     SearchResponse,
     SeasonInfo,
+    TriggerSearchResponse,
     UserRequestItem,
 )
+from app.services.downloads_service import extract_alerts, format_speed
+from app.services.qbit_cleaner import collect_hashes_from_records, purge_torrents_from_qbit
 
 TMDB_POSTER_BASE = "https://image.tmdb.org/t/p/w342"
 TMDB_BACKDROP_BASE = "https://image.tmdb.org/t/p/w780"
@@ -78,8 +84,36 @@ def _round_rating(value: Any) -> Optional[float]:
     return None
 
 
+def _parse_iso_datetime(raw: Optional[str]) -> Optional[datetime]:
+    if not raw or not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    try:
+        if cleaned.endswith("Z"):
+            cleaned = cleaned[:-1] + "+00:00"
+        dt = datetime.fromisoformat(cleaned)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except ValueError:
+        return None
+
+
+def _short_date(raw: Optional[str]) -> Optional[str]:
+    dt = _parse_iso_datetime(raw)
+    if dt:
+        return dt.strftime("%d/%m/%Y")
+    if isinstance(raw, str) and len(raw) >= 10:
+        parts = raw[:10].split("-")
+        if len(parts) == 3:
+            return f"{parts[2]}/{parts[1]}/{parts[0]}"
+    return None
+
+
 class MediaService:
-    """Normaliza las respuestas de Seerr y coordina borrados completos en el stack."""
+    """Normaliza Seerr, diagnostica estados de Procesando y coordina borrados totales."""
 
     def __init__(
         self,
@@ -164,7 +198,6 @@ class MediaService:
         media_info = raw.get("mediaInfo") or {}
         season_status_by_num: dict[int, tuple[MediaAvailability, str]] = {}
 
-        # 1. Estados reportados directamente en mediaInfo.seasons
         for s_info in media_info.get("seasons") or []:
             if not isinstance(s_info, dict):
                 continue
@@ -172,17 +205,13 @@ class MediaService:
             if isinstance(s_num, int):
                 season_status_by_num[s_num] = _map_status(s_info.get("status"))
 
-        # 2. Cruzar con solicitudes activas (pendientes o aprobadas)
         for req in media_info.get("requests") or []:
             if not isinstance(req, dict):
                 continue
             req_status = req.get("status")
-            # En Seerr: 1 = pending, 2 = approved, 3 = declined
             if req_status not in (1, 2):
                 continue
-            fallback_avail: MediaAvailability = (
-                "pending" if req_status == 1 else "processing"
-            )
+            fallback_avail: MediaAvailability = "pending" if req_status == 1 else "processing"
             fallback_label = "Pendiente" if req_status == 1 else "Procesando"
 
             for req_season in req.get("seasons") or []:
@@ -201,7 +230,6 @@ class MediaService:
                 continue
             s_num = raw_season.get("seasonNumber")
             if not isinstance(s_num, int) or s_num <= 0:
-                # Omitir temporada 0 (Especiales) para evitar solicitudes erróneas
                 continue
 
             availability, label = season_status_by_num.get(
@@ -214,9 +242,7 @@ class MediaService:
                     name=raw_season.get("name") or f"Temporada {s_num}",
                     episode_count=int(raw_season.get("episodeCount") or 0),
                     air_date=raw_season.get("airDate"),
-                    poster_url=_build_image_url(
-                        TMDB_POSTER_BASE, raw_season.get("posterPath")
-                    ),
+                    poster_url=_build_image_url(TMDB_POSTER_BASE, raw_season.get("posterPath")),
                     availability=availability,
                     availability_label=label,
                     requestable=requestable,
@@ -225,6 +251,339 @@ class MediaService:
 
         seasons.sort(key=lambda s: s.season_number)
         return seasons
+
+    # =========================================================================
+    # Diagnóstico detallado: ¿por qué está en "Procesando" / qué falta?
+    # =========================================================================
+    def _inspect_queue_state(
+        self,
+        matching_queue: list[dict[str, Any]],
+        torrent_by_hash: dict[str, dict[str, Any]],
+        arr_label: str,
+    ) -> Optional[MediaDiagnostic]:
+        """Analiza si el título está descargando, estancado o bloqueado al importar en la cola."""
+        if not matching_queue:
+            return None
+
+        warnings: list[str] = []
+        has_error = False
+        has_warning = False
+        stalled_count = 0
+        total_speed = 0
+        progresses: list[float] = []
+
+        for rec in matching_queue:
+            rec_alert, rec_level, rec_msgs = extract_alerts(rec)
+            if rec_alert:
+                if rec_level == "error":
+                    has_error = True
+                else:
+                    has_warning = True
+                for msg in rec_msgs:
+                    if msg not in warnings:
+                        warnings.append(msg)
+
+            dl_hash = str(rec.get("downloadId") or "").strip().lower()
+            torrent = torrent_by_hash.get(dl_hash) if dl_hash else None
+            if torrent:
+                q_state = str(torrent.get("state") or "").strip().lower()
+                if q_state == "stalleddl":
+                    stalled_count += 1
+                total_speed += max(0, int(torrent.get("dlspeed") or 0))
+                progresses.append(max(0.0, min(100.0, float(torrent.get("progress") or 0.0) * 100.0)))
+            else:
+                size = float(rec.get("size") or 0)
+                left = float(rec.get("sizeleft") or 0)
+                if size > 0:
+                    progresses.append(max(0.0, min(100.0, ((size - left) / size) * 100.0)))
+
+        avg_prog = (sum(progresses) / len(progresses)) if progresses else 0.0
+
+        if has_error or has_warning:
+            return MediaDiagnostic(
+                stage="import_blocked",
+                headline=f"Atascada al importar en {arr_label}",
+                detail=warnings[0] if warnings else f"{arr_label} reporta un aviso que impide importar el archivo automáticamente.",
+                active_queue_count=len(matching_queue),
+                queue_warnings=warnings,
+                can_trigger_search=False,
+            )
+
+        if stalled_count == len(matching_queue) and total_speed == 0:
+            return MediaDiagnostic(
+                stage="stalled",
+                headline="Descarga estancada sin fuentes (0 B/s)",
+                detail="El torrent está en qBittorrent pero no tiene semillas disponibles. Puedes cancelarlo con Blocklist para buscar otro release.",
+                active_queue_count=len(matching_queue),
+                queue_warnings=[],
+                can_trigger_search=True,
+            )
+
+        speed_txt = format_speed(total_speed) if total_speed > 0 else "en cola"
+        return MediaDiagnostic(
+            stage="downloading",
+            headline=f"Descargando ahora ({avg_prog:.0f}% · {speed_txt})",
+            detail=f"Hay {len(matching_queue)} descarga(s) activa(s) en {arr_label} y qBittorrent. Se importará automáticamente al terminar.",
+            active_queue_count=len(matching_queue),
+            queue_warnings=[],
+            can_trigger_search=False,
+        )
+
+    async def _build_diagnostic(
+        self,
+        *,
+        media_type: MediaType,
+        tmdb_id: int,
+        raw: dict[str, Any],
+        availability: MediaAvailability,
+    ) -> Optional[MediaDiagnostic]:
+        """Construye un diagnóstico preciso consultando Radarr/Sonarr y qBittorrent."""
+        if availability == "unavailable":
+            return None
+
+        media_info = raw.get("mediaInfo") or {}
+        requests = media_info.get("requests") or []
+        if availability == "pending" and any(isinstance(r, dict) and r.get("status") == 1 for r in requests):
+            return MediaDiagnostic(
+                stage="pending_approval",
+                headline="Pendiente de aprobación en Seerr",
+                detail="La solicitud todavía no ha sido aprobada en Seerr, por lo que aún no se envió a Radarr/Sonarr.",
+                can_trigger_search=False,
+            )
+
+        arr_client = self.radarr if media_type == "movie" else self.sonarr
+        arr_label = "Radarr" if media_type == "movie" else "Sonarr"
+        if not arr_client or not arr_client.is_configured:
+            return None
+
+        external_service_id = media_info.get("externalServiceId")
+        external_ids = raw.get("externalIds") or {}
+        tvdb_id = media_info.get("tvdbId") or external_ids.get("tvdbId")
+        titles = [
+            t
+            for t in (raw.get("title"), raw.get("originalTitle"), raw.get("name"), raw.get("originalName"))
+            if isinstance(t, str) and t.strip()
+        ]
+
+        # Consultar cola de *arr y torrents de qBittorrent en paralelo
+        async def _safe_queue() -> list[dict[str, Any]]:
+            try:
+                return await arr_client.get_queue()
+            except ServiceClientError:
+                return []
+
+        async def _safe_torrents() -> list[dict[str, Any]]:
+            if not self.qbit or not self.qbit.is_configured:
+                return []
+            try:
+                return await self.qbit.get_torrents()
+            except ServiceClientError:
+                return []
+
+        async def _safe_arr_entry() -> Optional[dict[str, Any]]:
+            try:
+                if isinstance(external_service_id, int) and external_service_id > 0:
+                    entry = (
+                        await arr_client.get_movie_by_id(external_service_id)
+                        if media_type == "movie"
+                        else await arr_client.get_series_by_id(external_service_id)
+                    )
+                    if entry:
+                        return entry
+            except ServiceClientError:
+                pass
+            try:
+                if media_type == "movie":
+                    return await arr_client.find_movie_by_tmdb(tmdb_id)
+                return await arr_client.find_series(
+                    tvdb_id=int(tvdb_id) if isinstance(tvdb_id, int) else None,
+                    tmdb_id=tmdb_id,
+                    titles=titles,
+                )
+            except ServiceClientError:
+                return None
+
+        arr_entry, arr_queue, qbit_torrents = await asyncio.gather(
+            _safe_arr_entry(),
+            _safe_queue(),
+            _safe_torrents(),
+        )
+
+        torrent_by_hash: dict[str, dict[str, Any]] = {}
+        for t in qbit_torrents:
+            if isinstance(t, dict):
+                for key in ("hash", "infohash_v1", "infohash_v2"):
+                    h = str(t.get(key) or "").strip().lower()
+                    if h:
+                        torrent_by_hash[h] = t
+
+        if not arr_entry or not isinstance(arr_entry.get("id"), int):
+            if availability == "available":
+                return None
+            return MediaDiagnostic(
+                stage="not_in_arr",
+                headline=f"No figura en {arr_label}",
+                detail=f"Seerr la marca como «{STATUS_MAP.get(media_info.get('status') or 3, ('processing', 'Procesando'))[1]}», pero no existe en {arr_label}. Puede haber fallado el envío o haberse borrado manualmente.",
+                can_trigger_search=False,
+            )
+
+        arr_id = int(arr_entry["id"])
+        id_key = "movieId" if media_type == "movie" else "seriesId"
+        matching_queue = [rec for rec in arr_queue if isinstance(rec, dict) and rec.get(id_key) == arr_id]
+
+        # 1. Si hay algo en la cola activa (descargando, estancado o aviso al importar)
+        queue_diag = self._inspect_queue_state(matching_queue, torrent_by_hash, arr_label)
+
+        # 2. Caso PELÍCULA (Radarr)
+        if media_type == "movie":
+            if queue_diag:
+                return queue_diag
+
+            has_file = bool(arr_entry.get("hasFile"))
+            if has_file:
+                if availability == "available":
+                    return None
+                return MediaDiagnostic(
+                    stage="waiting_sync",
+                    headline="Ya descargada en Radarr (esperando sync)",
+                    detail="Radarr ya tiene el archivo importado en el servidor. Aparecerá como «Disponible» en cuanto Jellyfin/Seerr sincronicen la biblioteca.",
+                    can_trigger_search=False,
+                )
+
+            monitored = bool(arr_entry.get("monitored", True))
+            if not monitored:
+                return MediaDiagnostic(
+                    stage="unmonitored",
+                    headline="No está monitorizada en Radarr",
+                    detail="La película existe en Radarr pero tiene la monitorización desactivada, por lo que no se busca automáticamente.",
+                    can_trigger_search=True,
+                )
+
+            is_available_release = arr_entry.get("isAvailable")
+            radarr_status = str(arr_entry.get("status") or "").strip().lower()
+            digital_date = _short_date(arr_entry.get("digitalRelease") or arr_entry.get("physicalRelease") or arr_entry.get("inCinemas"))
+            if is_available_release is False or radarr_status in ("announced", "tba", "incinemas"):
+                when_txt = f" Fecha estimada: {digital_date}." if digital_date else ""
+                return MediaDiagnostic(
+                    stage="unreleased",
+                    headline="Aún no estrenada en digital",
+                    detail=f"Radarr la tiene monitorizada y la descargará automáticamente cuando salga un release.{when_txt}",
+                    next_air_date=digital_date,
+                    can_trigger_search=False,
+                )
+
+            return MediaDiagnostic(
+                stage="missing_release",
+                headline="Sin release válido en indexadores",
+                detail="Radarr no ha encontrado aún un torrent que cumpla tu perfil de calidad/idioma. Puedes relanzar la búsqueda manual ahora.",
+                can_trigger_search=True,
+            )
+
+        # 3. Caso SERIE (Sonarr): inspeccionar episodio a episodio
+        episodes: list[dict[str, Any]] = []
+        try:
+            episodes = await arr_client.get_series_episodes(arr_id)
+        except ServiceClientError:
+            episodes = []
+
+        now_utc = datetime.now(timezone.utc)
+        missing_codes: list[str] = []
+        downloaded_count = 0
+        aired_count = 0
+        upcoming_count = 0
+        next_air_dt: Optional[datetime] = None
+        unmonitored_missing = 0
+
+        for ep in episodes:
+            s_num = ep.get("seasonNumber")
+            e_num = ep.get("episodeNumber")
+            if not isinstance(s_num, int) or s_num <= 0 or not isinstance(e_num, int):
+                continue
+
+            has_file = bool(ep.get("hasFile"))
+            monitored = bool(ep.get("monitored", False))
+            air_dt = _parse_iso_datetime(ep.get("airDateUtc") or ep.get("airDate"))
+
+            if has_file:
+                downloaded_count += 1
+                aired_count += 1
+                continue
+
+            if air_dt is None or air_dt > now_utc:
+                upcoming_count += 1
+                if air_dt and (next_air_dt is None or air_dt < next_air_dt):
+                    next_air_dt = air_dt
+                continue
+
+            # Episodio ya emitido y sin archivo
+            aired_count += 1
+            if monitored:
+                missing_codes.append(f"S{s_num:02d}E{e_num:02d}")
+            else:
+                unmonitored_missing += 1
+
+        next_air_str = next_air_dt.strftime("%d/%m/%Y") if next_air_dt else None
+
+        # Si hay algo descargando o bloqueado en cola, enriquecer con los contadores de episodios
+        if queue_diag:
+            queue_diag.missing_episodes = missing_codes[:12]
+            queue_diag.missing_episodes_total = len(missing_codes)
+            queue_diag.downloaded_episodes_count = downloaded_count
+            queue_diag.aired_episodes_count = aired_count
+            queue_diag.upcoming_episodes_count = upcoming_count
+            queue_diag.next_air_date = next_air_str
+            return queue_diag
+
+        if missing_codes:
+            return MediaDiagnostic(
+                stage="missing_release",
+                headline=f"Faltan {len(missing_codes)} episodio(s) por descargar",
+                detail=f"Sonarr tiene {downloaded_count} de {aired_count} episodios emitidos y no ha encontrado release válido para los que faltan.",
+                missing_episodes=missing_codes[:12],
+                missing_episodes_total=len(missing_codes),
+                downloaded_episodes_count=downloaded_count,
+                aired_episodes_count=aired_count,
+                upcoming_episodes_count=upcoming_count,
+                next_air_date=next_air_str,
+                can_trigger_search=True,
+            )
+
+        if upcoming_count > 0:
+            next_txt = f" Próximo episodio: {next_air_str}." if next_air_str else ""
+            if availability == "available":
+                return None
+            return MediaDiagnostic(
+                stage="unreleased",
+                headline=f"Esperando {upcoming_count} episodio(s) por emitir",
+                detail=f"Ya tienes {downloaded_count} episodio(s) descargados; el resto todavía no se ha emitido.{next_txt}",
+                downloaded_episodes_count=downloaded_count,
+                aired_episodes_count=aired_count,
+                upcoming_episodes_count=upcoming_count,
+                next_air_date=next_air_str,
+                can_trigger_search=False,
+            )
+
+        if unmonitored_missing > 0 and downloaded_count == 0:
+            return MediaDiagnostic(
+                stage="unmonitored",
+                headline="Episodios sin monitorizar en Sonarr",
+                detail=f"Hay {unmonitored_missing} episodio(s) emitidos que no están marcados como monitorizados en Sonarr.",
+                downloaded_episodes_count=downloaded_count,
+                aired_episodes_count=aired_count,
+                can_trigger_search=True,
+            )
+
+        if downloaded_count > 0 and availability != "available":
+            return MediaDiagnostic(
+                stage="waiting_sync",
+                headline="Episodios descargados (esperando sync)",
+                detail=f"Sonarr tiene {downloaded_count} episodio(s) importados en disco. Seerr los marcará como «Disponible» tras el próximo escaneo de Jellyfin.",
+                downloaded_episodes_count=downloaded_count,
+                aired_episodes_count=aired_count,
+                can_trigger_search=False,
+            )
+
+        return None
 
     async def get_detail(self, media_type: MediaType, tmdb_id: int) -> MediaDetailResponse:
         if media_type == "movie":
@@ -264,6 +623,13 @@ class MediaService:
         else:
             requestable = any(s.requestable for s in seasons) if seasons else availability == "unavailable"
 
+        diagnostic = await self._build_diagnostic(
+            media_type=media_type,
+            tmdb_id=tmdb_id,
+            raw=raw,
+            availability=availability,
+        )
+
         return MediaDetailResponse(
             id=int(raw.get("id") or tmdb_id),
             media_type=media_type,
@@ -284,6 +650,7 @@ class MediaService:
             number_of_episodes=num_episodes,
             seasons=seasons,
             requestable=requestable,
+            diagnostic=diagnostic,
         )
 
     async def create_request(self, payload: MediaRequestPayload) -> MediaRequestResponse:
@@ -311,6 +678,70 @@ class MediaService:
             message=f"{kind_label} solicitada correctamente en Seerr.",
         )
 
+    async def trigger_arr_search(self, *, media_type: MediaType, tmdb_id: int) -> TriggerSearchResponse:
+        """Lanza una búsqueda manual inmediata en Radarr o Sonarr para un título faltante."""
+        raw: dict[str, Any] = {}
+        try:
+            raw = (
+                await self.seerr.get_movie(tmdb_id)
+                if media_type == "movie"
+                else await self.seerr.get_tv(tmdb_id)
+            )
+        except ServiceClientError:
+            raw = {}
+
+        media_info = raw.get("mediaInfo") or {}
+        external_service_id = media_info.get("externalServiceId")
+        external_ids = raw.get("externalIds") or {}
+        tvdb_id = media_info.get("tvdbId") or external_ids.get("tvdbId")
+        titles = [
+            t
+            for t in (raw.get("title"), raw.get("originalTitle"), raw.get("name"), raw.get("originalName"))
+            if isinstance(t, str) and t.strip()
+        ]
+
+        arr_client = self.radarr if media_type == "movie" else self.sonarr
+        arr_label = "Radarr" if media_type == "movie" else "Sonarr"
+        if not arr_client or not arr_client.is_configured:
+            raise ValueError(f"{arr_label} no está configurado en el servidor.")
+
+        arr_id: Optional[int] = (
+            int(external_service_id) if isinstance(external_service_id, int) and external_service_id > 0 else None
+        )
+        if arr_id is None:
+            found = (
+                await arr_client.find_movie_by_tmdb(tmdb_id)
+                if media_type == "movie"
+                else await arr_client.find_series(
+                    tvdb_id=int(tvdb_id) if isinstance(tvdb_id, int) else None,
+                    tmdb_id=tmdb_id,
+                    titles=titles,
+                )
+            )
+            if found and isinstance(found.get("id"), int):
+                arr_id = int(found["id"])
+
+        if arr_id is None:
+            raise ServiceNotFoundError(arr_label.lower(), f"No se encontró este título en {arr_label}.")
+
+        if media_type == "movie":
+            await arr_client.trigger_movie_search(arr_id)
+            return TriggerSearchResponse(
+                success=True,
+                service="radarr",
+                message="Búsqueda lanzada en Radarr. Si encuentra un release válido aparecerá en Descargas.",
+            )
+
+        await arr_client.trigger_series_search(arr_id)
+        return TriggerSearchResponse(
+            success=True,
+            service="sonarr",
+            message="Búsqueda de episodios faltantes lanzada en Sonarr.",
+        )
+
+    # =========================================================================
+    # Borrado TOTAL: Radarr/Sonarr (disco) + Cola + Historial completo qBittorrent + Seerr
+    # =========================================================================
     async def delete_media_completely(
         self,
         *,
@@ -318,7 +749,7 @@ class MediaService:
         tmdb_id: int,
         delete_files: bool = True,
     ) -> DeleteMediaResponse:
-        """Elimina película/serie por completo de Radarr/Sonarr (archivos en disco), qBittorrent y Seerr."""
+        """Elimina película/serie por completo de Radarr/Sonarr (disco), qBittorrent (activos y seeding) y Seerr."""
         raw: dict[str, Any] = {}
         try:
             raw = (
@@ -335,61 +766,88 @@ class MediaService:
         external_ids = raw.get("externalIds") or {}
         tvdb_id = media_info.get("tvdbId") or external_ids.get("tvdbId")
 
+        titles = [
+            t
+            for t in (raw.get("title"), raw.get("originalTitle"), raw.get("name"), raw.get("originalName"))
+            if isinstance(t, str) and t.strip()
+        ]
+        year = _extract_year(raw.get("releaseDate") if media_type == "movie" else raw.get("firstAirDate"))
+
         deleted_from_arr = False
         deleted_from_seerr = False
         removed_queue_items = 0
+        removed_torrents = 0
+        known_hashes: set[str] = set()
         actions: list[str] = []
 
-        # 1. Eliminar descargas activas + biblioteca y archivos en disco en Radarr/Sonarr
+        # 1. Localizar en Radarr/Sonarr, recopilar TODOS los hashes (cola + historial completo) y borrar
         arr_client = self.radarr if media_type == "movie" else self.sonarr
         arr_label = "Radarr" if media_type == "movie" else "Sonarr"
 
         if arr_client and arr_client.is_configured:
-            arr_id: Optional[int] = (
-                int(external_service_id) if isinstance(external_service_id, int) and external_service_id > 0 else None
-            )
-            if arr_id is None:
-                found = (
-                    await arr_client.find_movie_by_tmdb(tmdb_id)
-                    if media_type == "movie"
-                    else await arr_client.find_series(
-                        tvdb_id=int(tvdb_id) if isinstance(tvdb_id, int) else None,
-                        tmdb_id=tmdb_id,
+            arr_entry: Optional[dict[str, Any]] = None
+            if isinstance(external_service_id, int) and external_service_id > 0:
+                try:
+                    arr_entry = (
+                        await arr_client.get_movie_by_id(external_service_id)
+                        if media_type == "movie"
+                        else await arr_client.get_series_by_id(external_service_id)
                     )
-                )
-                if found and isinstance(found.get("id"), int):
-                    arr_id = int(found["id"])
+                except ServiceClientError:
+                    arr_entry = None
 
-            if arr_id is not None:
-                # 1a. Cancelar cualquier descarga activa en cola + qBittorrent para este título
+            if arr_entry is None:
+                try:
+                    arr_entry = (
+                        await arr_client.find_movie_by_tmdb(tmdb_id)
+                        if media_type == "movie"
+                        else await arr_client.find_series(
+                            tvdb_id=int(tvdb_id) if isinstance(tvdb_id, int) else None,
+                            tmdb_id=tmdb_id,
+                            titles=titles,
+                        )
+                    )
+                except ServiceClientError:
+                    arr_entry = None
+
+            if arr_entry and isinstance(arr_entry.get("id"), int):
+                arr_id = int(arr_entry["id"])
+                for key in ("title", "originalTitle", "sortTitle"):
+                    val = arr_entry.get(key)
+                    if isinstance(val, str) and val.strip() and val not in titles:
+                        titles.append(val.strip())
+                if not year and isinstance(arr_entry.get("year"), int):
+                    year = str(arr_entry["year"])
+
+                # 1a. Recopilar hashes del HISTORIAL COMPLETO (incluye torrents ya terminados/seeding en qBittorrent)
+                try:
+                    history = (
+                        await arr_client.get_movie_history(arr_id)
+                        if media_type == "movie"
+                        else await arr_client.get_series_history(arr_id)
+                    )
+                    known_hashes.update(collect_hashes_from_records(history))
+                except ServiceClientError:
+                    pass
+
+                # 1b. Cancelar cualquier descarga activa en cola
                 try:
                     queue = await arr_client.get_queue()
                     match_key = "movieId" if media_type == "movie" else "seriesId"
                     matching = [rec for rec in queue if rec.get(match_key) == arr_id and rec.get("id") is not None]
                     if matching:
+                        known_hashes.update(collect_hashes_from_records(matching))
                         q_ids = [int(rec["id"]) for rec in matching]
-                        hashes = sorted(
-                            {
-                                str(rec.get("downloadId") or "").strip().lower()
-                                for rec in matching
-                                if rec.get("downloadId")
-                            }
-                        )
                         await arr_client.delete_queue_items(
                             q_ids,
                             remove_from_client=True,
                             blocklist=False,
                         )
                         removed_queue_items = len(q_ids)
-                        if hashes and self.qbit and self.qbit.is_configured:
-                            try:
-                                await self.qbit.delete_torrents("|".join(hashes), delete_files=True)
-                            except ServiceClientError:
-                                pass
                 except ServiceClientError:
                     pass
 
-                # 1b. Eliminar película/serie de Radarr/Sonarr borrando archivos del disco
+                # 1c. Eliminar película/serie de Radarr/Sonarr borrando carpeta y archivos del disco
                 try:
                     if media_type == "movie":
                         await arr_client.delete_movie(arr_id, delete_files=delete_files)
@@ -402,7 +860,23 @@ class MediaService:
                 except ServiceNotFoundError:
                     pass
 
-        # 2. Limpiar solicitudes y registro de media en Seerr
+        # 2. Purgar TODOS los torrents asociados en qBittorrent (activos, pausados y seeding) + sus archivos
+        removed_torrents = await purge_torrents_from_qbit(
+            self.qbit,
+            known_hashes=known_hashes,
+            media_type=media_type,
+            titles=titles,
+            year=year,
+            delete_files=delete_files,
+        )
+        if removed_torrents > 0:
+            actions.append(
+                f"{removed_torrents} torrent(s) borrados en qBittorrent"
+            )
+        elif removed_queue_items > 0:
+            actions.append("descarga activa eliminada")
+
+        # 3. Limpiar solicitudes y registro de media en Seerr
         if self.seerr.is_configured:
             for req in media_info.get("requests") or []:
                 if isinstance(req, dict) and isinstance(req.get("id"), int):
@@ -419,12 +893,9 @@ class MediaService:
                 except ServiceNotFoundError:
                     pass
 
-        if removed_queue_items > 0:
-            actions.append("descarga activa eliminada en qBittorrent")
-
         kind_label = "Película" if media_type == "movie" else "Serie"
-        if not deleted_from_arr and not deleted_from_seerr and removed_queue_items == 0:
-            message = f"{kind_label} no encontrada en {arr_label} ni en Seerr (ya estaba eliminada)."
+        if not deleted_from_arr and not deleted_from_seerr and removed_queue_items == 0 and removed_torrents == 0:
+            message = f"{kind_label} no encontrada en {arr_label}, qBittorrent ni Seerr (ya estaba eliminada)."
         else:
             message = f"{kind_label} eliminada por completo ({', '.join(actions)})."
 
@@ -435,15 +906,96 @@ class MediaService:
             deleted_from_arr=deleted_from_arr,
             deleted_from_seerr=deleted_from_seerr,
             removed_queue_items=removed_queue_items,
+            removed_torrents=removed_torrents,
             message=message,
         )
 
+    # =========================================================================
+    # Listado de Solicitudes enriquecido con motivo de Procesando
+    # =========================================================================
+    def _quick_request_reason(
+        self,
+        *,
+        m_type: MediaType,
+        tmdb_id: int,
+        tvdb_id: Optional[int],
+        ext_id: Optional[int],
+        req_state: RequestState,
+        availability: MediaAvailability,
+        movies_by_tmdb: dict[int, dict[str, Any]],
+        movies_by_id: dict[int, dict[str, Any]],
+        series_by_tvdb: dict[int, dict[str, Any]],
+        series_by_tmdb: dict[int, dict[str, Any]],
+        series_by_id: dict[int, dict[str, Any]],
+        radarr_queue_by_movie: dict[int, list[dict[str, Any]]],
+        sonarr_queue_by_series: dict[int, list[dict[str, Any]]],
+        torrent_by_hash: dict[str, dict[str, Any]],
+    ) -> tuple[Optional[DiagnosticStage], Optional[str]]:
+        """Calcula en O(1) un motivo corto y claro de por qué una solicitud sigue en proceso."""
+        if req_state in ("declined", "failed"):
+            return (None, "Solicitud rechazada o con error en Seerr")
+        if availability == "available":
+            return ("complete", None)
+        if req_state == "pending":
+            return ("pending_approval", "Pendiente de aprobación en Seerr")
+
+        if m_type == "movie":
+            entry = (movies_by_id.get(ext_id) if ext_id else None) or movies_by_tmdb.get(tmdb_id)
+            if not entry:
+                return ("not_in_arr", "No figura en Radarr todavía")
+            arr_id = entry.get("id")
+            q_items = radarr_queue_by_movie.get(arr_id, []) if isinstance(arr_id, int) else []
+            if q_items:
+                diag = self._inspect_queue_state(q_items, torrent_by_hash, "Radarr")
+                if diag:
+                    return (diag.stage, diag.headline)
+            if entry.get("hasFile"):
+                return ("waiting_sync", "Ya descargada · esperando sync con Jellyfin")
+            if not entry.get("monitored", True):
+                return ("unmonitored", "Sin monitorizar en Radarr")
+            if entry.get("isAvailable") is False or str(entry.get("status") or "").lower() in ("announced", "tba", "incinemas"):
+                rel = _short_date(entry.get("digitalRelease") or entry.get("physicalRelease") or entry.get("inCinemas"))
+                return ("unreleased", f"Aún no estrenada{f' ({rel})' if rel else ''}")
+            return ("missing_release", "Sin release válido encontrado en Radarr")
+
+        # Serie en Sonarr
+        entry = (
+            (series_by_id.get(ext_id) if ext_id else None)
+            or (series_by_tvdb.get(tvdb_id) if tvdb_id else None)
+            or series_by_tmdb.get(tmdb_id)
+        )
+        if not entry:
+            return ("not_in_arr", "No figura en Sonarr todavía")
+
+        arr_id = entry.get("id")
+        q_items = sonarr_queue_by_series.get(arr_id, []) if isinstance(arr_id, int) else []
+        if q_items:
+            diag = self._inspect_queue_state(q_items, torrent_by_hash, "Sonarr")
+            if diag:
+                return (diag.stage, diag.headline)
+
+        stats = entry.get("statistics") or {}
+        ep_files = int(stats.get("episodeFileCount") or 0)
+        ep_aired = int(stats.get("episodeCount") or 0)
+        ep_total = int(stats.get("totalEpisodeCount") or 0)
+
+        if ep_aired > ep_files:
+            missing = ep_aired - ep_files
+            return ("missing_release", f"Faltan {missing} de {ep_aired} episodios en Sonarr")
+        if ep_total > ep_aired:
+            upcoming = ep_total - ep_aired
+            return ("unreleased", f"Esperando {upcoming} episodio(s) por emitir")
+        if ep_files > 0:
+            return ("waiting_sync", f"{ep_files} eps descargados · esperando sync Jellyfin")
+        if not entry.get("monitored", True):
+            return ("unmonitored", "Sin monitorizar en Sonarr")
+        return ("missing_release", "Sin release válido encontrado en Sonarr")
+
     async def list_requests(self, *, take: int = 50, skip: int = 0) -> RequestsResponse:
-        """Lista las solicitudes de Seerr enriquecidas en paralelo con título, año y póster."""
+        """Lista solicitudes de Seerr enriquecidas con metadatos TMDB y motivo real de Procesando."""
         raw = await self.seerr.get_requests(take=take, skip=skip, filter_status="all", sort="added")
         entries = [entry for entry in (raw.get("results") or []) if isinstance(entry, dict)]
 
-        # Recopilar pares únicos (media_type, tmdb_id) para consultar metadatos sin duplicados
         unique_targets: list[tuple[MediaType, int]] = []
         seen_targets: set[tuple[MediaType, int]] = set()
         for entry in entries:
@@ -470,8 +1022,54 @@ class MediaService:
                 except ServiceClientError:
                     return ((m_type, tmdb_id), {})
 
-        meta_pairs = await asyncio.gather(*(_fetch_meta(mt, tid) for mt, tid in unique_targets))
+        async def _safe_call(coro: Any) -> list[dict[str, Any]]:
+            try:
+                res = await coro
+                return res if isinstance(res, list) else []
+            except Exception:  # noqa: BLE001
+                return []
+
+        meta_task = asyncio.gather(*(_fetch_meta(mt, tid) for mt, tid in unique_targets))
+        radarr_movies_task = _safe_call(self.radarr.get_movies()) if (self.radarr and self.radarr.is_configured) else asyncio.sleep(0, result=[])
+        sonarr_series_task = _safe_call(self.sonarr.get_all_series()) if (self.sonarr and self.sonarr.is_configured) else asyncio.sleep(0, result=[])
+        radarr_q_task = _safe_call(self.radarr.get_queue()) if (self.radarr and self.radarr.is_configured) else asyncio.sleep(0, result=[])
+        sonarr_q_task = _safe_call(self.sonarr.get_queue()) if (self.sonarr and self.sonarr.is_configured) else asyncio.sleep(0, result=[])
+        qbit_task = _safe_call(self.qbit.get_torrents()) if (self.qbit and self.qbit.is_configured) else asyncio.sleep(0, result=[])
+
+        meta_pairs, radarr_movies, sonarr_series, radarr_q, sonarr_q, qbit_torrents = await asyncio.gather(
+            meta_task,
+            radarr_movies_task,
+            sonarr_series_task,
+            radarr_q_task,
+            sonarr_q_task,
+            qbit_task,
+        )
+
         meta_by_key: dict[tuple[MediaType, int], dict[str, Any]] = dict(meta_pairs)
+
+        movies_by_tmdb = {int(m["tmdbId"]): m for m in radarr_movies if isinstance(m.get("tmdbId"), int)}
+        movies_by_id = {int(m["id"]): m for m in radarr_movies if isinstance(m.get("id"), int)}
+        series_by_tvdb = {int(s["tvdbId"]): s for s in sonarr_series if isinstance(s.get("tvdbId"), int)}
+        series_by_tmdb = {int(s["tmdbId"]): s for s in sonarr_series if isinstance(s.get("tmdbId"), int)}
+        series_by_id = {int(s["id"]): s for s in sonarr_series if isinstance(s.get("id"), int)}
+
+        radarr_queue_by_movie: dict[int, list[dict[str, Any]]] = {}
+        for rec in radarr_q:
+            if isinstance(rec.get("movieId"), int):
+                radarr_queue_by_movie.setdefault(int(rec["movieId"]), []).append(rec)
+
+        sonarr_queue_by_series: dict[int, list[dict[str, Any]]] = {}
+        for rec in sonarr_q:
+            if isinstance(rec.get("seriesId"), int):
+                sonarr_queue_by_series.setdefault(int(rec["seriesId"]), []).append(rec)
+
+        torrent_by_hash: dict[str, dict[str, Any]] = {}
+        for t in qbit_torrents:
+            if isinstance(t, dict):
+                for key in ("hash", "infohash_v1", "infohash_v2"):
+                    h = str(t.get(key) or "").strip().lower()
+                    if h:
+                        torrent_by_hash[h] = t
 
         items: list[UserRequestItem] = []
         for entry in entries:
@@ -503,7 +1101,6 @@ class MediaService:
                 media_status_code if isinstance(media_status_code, int) else None
             )
 
-            # Si la solicitud aún está pendiente o aprobada pero Seerr marca status 1, mostrar Pendiente/Procesando
             if availability == "unavailable":
                 if req_state == "approved":
                     availability, avail_label = ("processing", "Procesando")
@@ -526,6 +1123,26 @@ class MediaService:
                 or requested_by_obj.get("email")
             )
 
+            tvdb_id = media_obj.get("tvdbId") or (meta.get("externalIds") or {}).get("tvdbId")
+            ext_id = media_obj.get("externalServiceId")
+
+            status_stage, status_reason = self._quick_request_reason(
+                m_type=m_type,
+                tmdb_id=tmdb_id,
+                tvdb_id=int(tvdb_id) if isinstance(tvdb_id, int) else None,
+                ext_id=int(ext_id) if isinstance(ext_id, int) else None,
+                req_state=req_state,
+                availability=availability,
+                movies_by_tmdb=movies_by_tmdb,
+                movies_by_id=movies_by_id,
+                series_by_tvdb=series_by_tvdb,
+                series_by_tmdb=series_by_tmdb,
+                series_by_id=series_by_id,
+                radarr_queue_by_movie=radarr_queue_by_movie,
+                sonarr_queue_by_series=sonarr_queue_by_series,
+                torrent_by_hash=torrent_by_hash,
+            )
+
             items.append(
                 UserRequestItem(
                     request_id=req_id,
@@ -544,6 +1161,8 @@ class MediaService:
                     requested_by=str(requested_by).strip() if requested_by else None,
                     created_at=entry.get("createdAt") or entry.get("updatedAt"),
                     is_4k=bool(entry.get("is4k", False)),
+                    status_stage=status_stage,
+                    status_reason=status_reason,
                 )
             )
 

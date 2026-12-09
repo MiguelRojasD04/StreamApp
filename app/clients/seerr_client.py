@@ -171,6 +171,7 @@ class SeerrClient:
         media_id: int,
         seasons: Optional[Union[list[int], str]] = None,
         is_4k: bool = False,
+        tvdb_id: Optional[int] = None,
     ) -> dict[str, Any]:
         """Envía una solicitud de película o serie a Seerr."""
         payload: dict[str, Any] = {
@@ -180,6 +181,8 @@ class SeerrClient:
         }
         if media_type == "tv":
             payload["seasons"] = seasons if seasons is not None else "all"
+            if isinstance(tvdb_id, int) and tvdb_id > 0:
+                payload["tvdbId"] = tvdb_id
 
         return await self._request("POST", "/api/v1/request", json=payload)
 

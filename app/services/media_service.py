@@ -2,7 +2,10 @@
 
 import asyncio
 from datetime import datetime, timezone
+import logging
 from typing import Any, Optional
+
+logger = logging.getLogger(__name__)
 
 from app.clients.arr_client import ArrClient
 from app.clients.base import ServiceClientError, ServiceNotFoundError
@@ -658,12 +661,36 @@ class MediaService:
         if payload.media_type == "tv" and isinstance(seasons_arg, list) and len(seasons_arg) == 0:
             raise ValueError("Debes seleccionar al menos una temporada para solicitar la serie.")
 
-        result = await self.seerr.create_request(
-            media_type=payload.media_type,
-            media_id=payload.media_id,
-            seasons=seasons_arg,
-            is_4k=payload.is_4k,
-        )
+        tvdb_id: Optional[int] = None
+        if payload.media_type == "tv":
+            try:
+                tv_raw = await self.seerr.get_tv(payload.media_id)
+                ext = tv_raw.get("externalIds") or {}
+                raw_tvdb = ext.get("tvdbId") or (tv_raw.get("mediaInfo") or {}).get("tvdbId")
+                if isinstance(raw_tvdb, int) and raw_tvdb > 0:
+                    tvdb_id = raw_tvdb
+            except ServiceClientError:
+                tvdb_id = None
+
+        try:
+            result = await self.seerr.create_request(
+                media_type=payload.media_type,
+                media_id=payload.media_id,
+                seasons=seasons_arg,
+                is_4k=payload.is_4k,
+                tvdb_id=tvdb_id,
+            )
+        except ServiceClientError as exc:
+            logger.warning(
+                "Error creando solicitud en Seerr (type=%s, id=%s, seasons=%s, tvdb_id=%s): %s",
+                payload.media_type,
+                payload.media_id,
+                seasons_arg,
+                tvdb_id,
+                exc.message,
+            )
+            raise
+
         request_id = result.get("id") if isinstance(result, dict) else None
         status_code = result.get("status") if isinstance(result, dict) else None
         status_text = "approved" if status_code == 2 else "pending"

@@ -17,47 +17,63 @@ struct MediaDetailSheet: View {
     @State private var isSearchingArr: Bool = false
     @State private var showDeleteConfirmation: Bool = false
     @State private var errorMessage: String?
+    @State private var actionErrorMessage: String?
     @State private var selectedSeasons: Set<Int> = []
     @State private var isSynopsisExpanded: Bool = false
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if isLoading {
-                    VStack(spacing: 14) {
-                        ProgressView()
-                            .controlSize(.large)
-                        Text("Cargando \(previewTitle)...")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color.black)
-                } else if let error = errorMessage {
-                    ContentUnavailableView {
-                        Label("Error al cargar", systemImage: "exclamationmark.triangle")
-                    } description: {
-                        Text(error)
-                    } actions: {
-                        Button("Reintentar") {
-                            Task { await loadDetail() }
+        ZStack(alignment: .top) {
+            NavigationStack {
+                Group {
+                    if isLoading {
+                        VStack(spacing: 14) {
+                            ProgressView()
+                                .controlSize(.large)
+                            Text("Cargando \(previewTitle)...")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Color.black)
+                    } else if let error = errorMessage {
+                        ContentUnavailableView {
+                            Label("Error al cargar", systemImage: "exclamationmark.triangle")
+                        } description: {
+                            Text(error)
+                        } actions: {
+                            Button("Reintentar") {
+                                Task { await loadDetail() }
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                        .background(Color.black)
+                    } else if let detail {
+                        detailScrollContent(detail)
                     }
-                    .background(Color.black)
-                } else if let detail {
-                    detailScrollContent(detail)
+                }
+                .background(Color.black)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        closeToolbarButton
+                    }
+                }
+                .toolbarBackground(.hidden, for: .navigationBar)
+                .task {
+                    await loadDetail()
                 }
             }
-            .background(Color.black)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    closeToolbarButton
-                }
-            }
-            .toolbarBackground(.hidden, for: .navigationBar)
-            .task {
-                await loadDetail()
+
+            // Los .sheet() de SwiftUI se presentan encima de MainTabView: renderizar aquí el toast
+            // garantiza que errores y confirmaciones siempre se vean dentro del detalle.
+            if let message = toast.current {
+                ToastBannerView(
+                    message: message,
+                    onDismiss: { toast.dismiss() },
+                    onAction: message.actionTitle != nil ? { toast.triggerAction(for: message) } : nil
+                )
+                .padding(.top, 14)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .zIndex(100)
             }
         }
         .presentationDragIndicator(.visible)
@@ -182,6 +198,35 @@ struct MediaDetailSheet: View {
                     // Diagnóstico en tiempo real: explica exactamente por qué está en Procesando / qué falta
                     if let diag = detail.diagnostic {
                         diagnosticCard(diag, detail: detail)
+                    }
+
+                    // Error explícito de solicitud/borrado si Seerr rechazó la acción
+                    if let actionError = actionErrorMessage {
+                        HStack(alignment: .top, spacing: 10) {
+                            Image(systemName: "exclamationmark.octagon.fill")
+                                .foregroundStyle(AppleTheme.red)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("No se pudo completar la acción")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(AppleTheme.red)
+                                Text(actionError)
+                                    .font(.caption)
+                                    .foregroundStyle(.white.opacity(0.88))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 4)
+                            Button {
+                                actionErrorMessage = nil
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .appleCard(cornerRadius: 16, borderTint: AppleTheme.red)
                     }
 
                     // Tagline editorial si existe
@@ -750,6 +795,7 @@ struct MediaDetailSheet: View {
         }
 
         isSubmitting = true
+        actionErrorMessage = nil
         defer { isSubmitting = false }
 
         let payload = MediaRequestPayload(
@@ -765,7 +811,8 @@ struct MediaDetailSheet: View {
             onRequested()
             await loadDetail()
         } catch {
-            toast.show(error.localizedDescription, style: .error)
+            actionErrorMessage = error.localizedDescription
+            toast.show(error.localizedDescription, style: .error, duration: .seconds(5))
         }
     }
 

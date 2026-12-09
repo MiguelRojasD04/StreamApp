@@ -2,6 +2,11 @@
 
 Todos los cambios relevantes de **StreamApp** (App Nativa iOS SwiftUI + Backend BFF FastAPI) siguen [Versionado Semántico (SemVer)](https://semver.org/lang/es/).
 
+## [1.5.1] — 2026-12-09
+### Corregido
+- **Toasts y errores visibles dentro de la ficha de detalle (`MediaDetailSheet`):** solucionado el problema por el que los avisos de error/éxito quedaban ocultos detrás del `.sheet()` modal de SwiftUI; ahora se muestran encima de la ficha junto a un banner de error explícito si Seerr rechaza una solicitud.
+- **Compatibilidad de solicitudes de series con Seerr 3.5+:** el BFF resuelve automáticamente `tvdbId` al solicitar series (`POST /api/request`) y registra en logs cualquier error exacto devuelto por Seerr.
+
 ## [1.5.0] — 2026-12-09
 ### Añadido
 - **Diagnóstico inteligente de `Procesando` (¿qué falta?):**

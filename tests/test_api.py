@@ -155,6 +155,7 @@ def test_search_detail_and_request_via_seerr() -> None:
             media_id=95396,
             seasons=[2],
             is_4k=False,
+            tvdb_id=None,
         )
 
 

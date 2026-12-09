@@ -343,6 +343,7 @@ struct ExploreView: View {
                 Task {
                     let ok = await exploreVM.quickRequestMovie(
                         item: item,
+                        quality: .hd,
                         client: settings.makeAPIClient(),
                         toast: toast
                     )
@@ -356,7 +357,29 @@ struct ExploreView: View {
                     }
                 }
             } label: {
-                Label("Solicitar película ahora", systemImage: "plus.circle.fill")
+                Label("Solicitar en HD (1080p)", systemImage: "tv")
+            }
+
+            Button {
+                Haptics.medium()
+                Task {
+                    let ok = await exploreVM.quickRequestMovie(
+                        item: item,
+                        quality: .uhd4k,
+                        client: settings.makeAPIClient(),
+                        toast: toast
+                    )
+                    if ok {
+                        let client = settings.makeAPIClient()
+                        await requestsVM.refresh(client: client, showLoader: false)
+                        await downloadsVM.refresh(
+                            client: client,
+                            includeSeeding: settings.includeSeeding
+                        )
+                    }
+                }
+            } label: {
+                Label("Solicitar en 4K (2160p)", systemImage: "sparkles.tv")
             }
         }
 

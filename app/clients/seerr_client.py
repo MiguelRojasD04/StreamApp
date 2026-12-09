@@ -165,6 +165,16 @@ class SeerrClient:
             params={"language": lang},
         )
 
+    async def get_radarr_servers(self) -> list[dict[str, Any]]:
+        """Lista los servidores Radarr configurados en Seerr (incluye flag is4k y perfil por defecto)."""
+        data = await self._request("GET", "/api/v1/service/radarr")
+        return [item for item in data if isinstance(item, dict)] if isinstance(data, list) else []
+
+    async def get_sonarr_servers(self) -> list[dict[str, Any]]:
+        """Lista los servidores Sonarr configurados en Seerr (incluye flag is4k y perfil por defecto)."""
+        data = await self._request("GET", "/api/v1/service/sonarr")
+        return [item for item in data if isinstance(item, dict)] if isinstance(data, list) else []
+
     async def create_request(
         self,
         media_type: str,
@@ -172,6 +182,9 @@ class SeerrClient:
         seasons: Optional[Union[list[int], str]] = None,
         is_4k: bool = False,
         tvdb_id: Optional[int] = None,
+        server_id: Optional[int] = None,
+        profile_id: Optional[int] = None,
+        root_folder: Optional[str] = None,
     ) -> dict[str, Any]:
         """Envía una solicitud de película o serie a Seerr."""
         payload: dict[str, Any] = {
@@ -183,6 +196,12 @@ class SeerrClient:
             payload["seasons"] = seasons if seasons is not None else "all"
             if isinstance(tvdb_id, int) and tvdb_id > 0:
                 payload["tvdbId"] = tvdb_id
+        if isinstance(server_id, int):
+            payload["serverId"] = server_id
+        if isinstance(profile_id, int) and profile_id > 0:
+            payload["profileId"] = profile_id
+        if root_folder and isinstance(root_folder, str) and root_folder.strip():
+            payload["rootFolder"] = root_folder.strip()
 
         return await self._request("POST", "/api/v1/request", json=payload)
 

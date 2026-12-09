@@ -58,6 +58,10 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             radarr_client=radarr_client,
             sonarr_client=sonarr_client,
             qbit_client=qbit_client,
+            radarr_hd_profile_id=settings.radarr_hd_profile_id,
+            radarr_4k_profile_id=settings.radarr_4k_profile_id,
+            sonarr_hd_profile_id=settings.sonarr_hd_profile_id,
+            sonarr_4k_profile_id=settings.sonarr_4k_profile_id,
         )
         app.state.downloads_service = DownloadsService(
             radarr_client=radarr_client,

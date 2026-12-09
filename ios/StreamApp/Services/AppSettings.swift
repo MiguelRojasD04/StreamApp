@@ -35,6 +35,7 @@ final class AppSettings: ObservableObject {
     private static let lanURLKey = "streamapp.lan_url"
     private static let remoteURLKey = "streamapp.remote_url"
     private static let includeSeedingKey = "streamapp.include_seeding"
+    private static let preferredQualityKey = "streamapp.preferred_quality"
     private static let tokenAccountKey = "app_token"
 
     static let defaultLanURL = "http://192.168.18.172:8090"
@@ -69,6 +70,12 @@ final class AppSettings: ObservableObject {
         }
     }
 
+    @Published var preferredQuality: RequestQuality {
+        didSet {
+            UserDefaults.standard.set(preferredQuality.rawValue, forKey: Self.preferredQualityKey)
+        }
+    }
+
     init() {
         let savedProfile = UserDefaults.standard.string(forKey: Self.activeProfileKey)
         self.activeProfile = ServerProfile(rawValue: savedProfile ?? "") ?? .lan
@@ -79,6 +86,8 @@ final class AppSettings: ObservableObject {
         self.remoteURL = UserDefaults.standard.string(forKey: Self.remoteURLKey) ?? ""
         self.appToken = KeychainStore.load(account: Self.tokenAccountKey)
         self.includeSeeding = UserDefaults.standard.bool(forKey: Self.includeSeedingKey)
+        let savedQuality = UserDefaults.standard.string(forKey: Self.preferredQualityKey)
+        self.preferredQuality = RequestQuality(rawValue: savedQuality ?? "") ?? .hd
     }
 
     var activeURLString: String {

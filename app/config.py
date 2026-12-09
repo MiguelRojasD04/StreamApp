@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Optional
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -38,10 +39,14 @@ class Settings(BaseSettings):
     # Radarr
     radarr_url: str = "http://radarr:7878"
     radarr_api_key: str = ""
+    radarr_hd_profile_id: Optional[int] = None
+    radarr_4k_profile_id: Optional[int] = None
 
     # Sonarr
     sonarr_url: str = "http://sonarr:8989"
     sonarr_api_key: str = ""
+    sonarr_hd_profile_id: Optional[int] = None
+    sonarr_4k_profile_id: Optional[int] = None
 
     # qBittorrent
     qbit_url: str = "http://qbittorrent:8080"
@@ -55,6 +60,19 @@ class Settings(BaseSettings):
 
     # Seguridad opcional (si está vacía, acceso directo; si tiene valor, exige X-App-Token)
     app_token: str = ""
+
+    @field_validator(
+        "radarr_hd_profile_id",
+        "radarr_4k_profile_id",
+        "sonarr_hd_profile_id",
+        "sonarr_4k_profile_id",
+        mode="before",
+    )
+    @classmethod
+    def empty_str_to_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
     @field_validator("seerr_url", "radarr_url", "sonarr_url", "qbit_url", mode="before")
     @classmethod

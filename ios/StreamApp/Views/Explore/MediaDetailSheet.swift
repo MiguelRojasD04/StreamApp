@@ -19,6 +19,7 @@ struct MediaDetailSheet: View {
     @State private var errorMessage: String?
     @State private var actionErrorMessage: String?
     @State private var selectedSeasons: Set<Int> = []
+    @State private var selectedQuality: RequestQuality = .hd
     @State private var isSynopsisExpanded: Bool = false
 
     var body: some View {
@@ -58,6 +59,9 @@ struct MediaDetailSheet: View {
                     }
                 }
                 .toolbarBackground(.hidden, for: .navigationBar)
+                .onAppear {
+                    selectedQuality = settings.preferredQuality
+                }
                 .task {
                     await loadDetail()
                 }
@@ -271,6 +275,11 @@ struct MediaDetailSheet: View {
                         }
                     }
 
+                    // Selector de calidad 4K vs HD (películas y series solicitables)
+                    if detail.requestable {
+                        qualitySelectorSection
+                    }
+
                     // Selector interactivo de temporadas para series
                     if detail.mediaType == .tv {
                         tvSeasonsList(detail)
@@ -343,6 +352,74 @@ struct MediaDetailSheet: View {
                 )
             }
             .clipped()
+    }
+
+    private var qualitySelectorSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Calidad de descarga")
+                    .appleSectionHeader()
+                Spacer(minLength: 8)
+                Text(selectedQuality == .uhd4k ? "Ultra HD" : "Full HD")
+                    .font(.system(.caption, design: .rounded).weight(.semibold))
+                    .foregroundStyle(selectedQuality == .uhd4k ? Color(red: 0.78, green: 0.68, blue: 1.0) : AppleTheme.blue)
+            }
+
+            HStack(spacing: 10) {
+                ForEach(RequestQuality.allCases) { option in
+                    let isSelected = selectedQuality == option
+                    let accent: Color = option == .uhd4k ? AppleTheme.indigo : AppleTheme.blue
+
+                    Button {
+                        Haptics.selection()
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            selectedQuality = option
+                            settings.preferredQuality = option
+                        }
+                    } label: {
+                        HStack(spacing: 10) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(isSelected ? accent.opacity(0.24) : Color.white.opacity(0.06))
+                                    .frame(width: 34, height: 34)
+                                Image(systemName: option.systemImage)
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(isSelected ? (option == .uhd4k ? Color(red: 0.78, green: 0.68, blue: 1.0) : AppleTheme.blue) : .secondary)
+                            }
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(option.titleLabel)
+                                    .font(.system(.subheadline, design: .rounded).weight(.bold))
+                                    .foregroundStyle(isSelected ? .white : .white.opacity(0.75))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                Text(option == .uhd4k ? "Máxima nitidez" : "Más ligero")
+                                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            isSelected ? accent.opacity(0.16) : AppleTheme.surface,
+                            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .strokeBorder(
+                                    isSelected ? accent.opacity(0.65) : Color.white.opacity(0.09),
+                                    lineWidth: isSelected ? 1.2 : 0.7
+                                )
+                        )
+                    }
+                    .buttonStyle(AppleScaleButtonStyle(pressedScale: 0.96))
+                }
+            }
+        }
     }
 
     @ViewBuilder
@@ -655,6 +732,7 @@ struct MediaDetailSheet: View {
     @ViewBuilder
     private func movieDockAction(_ detail: MediaDetailResponse) -> some View {
         if detail.requestable {
+            let ctaTint: Color = selectedQuality == .uhd4k ? AppleTheme.indigo : AppleTheme.blue
             Button {
                 Haptics.medium()
                 Task { await submitRequest(detail) }
@@ -664,18 +742,18 @@ struct MediaDetailSheet: View {
                         ProgressView().tint(.white)
                         Text("Enviando solicitud...")
                     } else {
-                        Image(systemName: "plus.circle.fill")
-                        Text("Solicitar película")
+                        Image(systemName: selectedQuality == .uhd4k ? "sparkles.tv.fill" : "plus.circle.fill")
+                        Text("Solicitar película en \(selectedQuality.shortLabel)")
                     }
                 }
                 .font(.system(.headline, design: .rounded).weight(.semibold))
                 .foregroundStyle(.white)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 15)
-                .liquidGlassCapsule(tint: AppleTheme.blue, interactive: true)
+                .liquidGlassCapsule(tint: ctaTint, interactive: true)
             }
             .buttonStyle(AppleScaleButtonStyle())
-            .shadow(color: AppleTheme.blue.opacity(0.32), radius: 14, y: 6)
+            .shadow(color: ctaTint.opacity(0.32), radius: 14, y: 6)
             .disabled(isSubmitting)
         } else {
             let isAvail = detail.availability == .available
@@ -694,6 +772,7 @@ struct MediaDetailSheet: View {
         let requestableSeasons = detail.seasons.filter(\.requestable)
         if !requestableSeasons.isEmpty {
             let disabled = selectedSeasons.isEmpty || isSubmitting
+            let ctaTint: Color = selectedQuality == .uhd4k ? AppleTheme.indigo : AppleTheme.blue
             Button {
                 Haptics.medium()
                 Task { await submitRequest(detail) }
@@ -705,11 +784,11 @@ struct MediaDetailSheet: View {
                     } else if selectedSeasons.isEmpty {
                         Text("Selecciona al menos 1 temporada")
                     } else {
-                        Image(systemName: "plus.circle.fill")
+                        Image(systemName: selectedQuality == .uhd4k ? "sparkles.tv.fill" : "plus.circle.fill")
                         Text(
                             selectedSeasons.count == 1
-                                ? "Solicitar 1 temporada"
-                                : "Solicitar \(selectedSeasons.count) temporadas"
+                                ? "Solicitar 1 temp. en \(selectedQuality.shortLabel)"
+                                : "Solicitar \(selectedSeasons.count) temp. en \(selectedQuality.shortLabel)"
                         )
                     }
                 }
@@ -717,10 +796,10 @@ struct MediaDetailSheet: View {
                 .foregroundStyle(disabled ? .white.opacity(0.55) : .white)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 15)
-                .liquidGlassCapsule(tint: disabled ? nil : AppleTheme.blue, interactive: !disabled)
+                .liquidGlassCapsule(tint: disabled ? nil : ctaTint, interactive: !disabled)
             }
             .buttonStyle(AppleScaleButtonStyle())
-            .shadow(color: disabled ? .clear : AppleTheme.blue.opacity(0.32), radius: 14, y: 6)
+            .shadow(color: disabled ? .clear : ctaTint.opacity(0.32), radius: 14, y: 6)
             .disabled(disabled)
         } else {
             Label("Todas las temporadas disponibles o solicitadas", systemImage: "checkmark.circle.fill")
@@ -802,7 +881,8 @@ struct MediaDetailSheet: View {
             mediaType: detail.mediaType,
             mediaId: detail.mediaId,
             seasons: seasonsArg,
-            is4k: false
+            is4k: selectedQuality.is4k,
+            quality: selectedQuality
         )
 
         do {

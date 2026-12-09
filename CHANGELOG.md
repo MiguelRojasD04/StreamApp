@@ -2,6 +2,16 @@
 
 Todos los cambios relevantes de **StreamApp** (App Nativa iOS SwiftUI + Backend BFF FastAPI) siguen [Versionado Semántico (SemVer)](https://semver.org/lang/es/).
 
+## [1.6.0] — 2026-12-09
+### Añadido
+- **Selector de calidad `HD (1080p)` / `4K (2160p)` al solicitar películas y series:**
+  - Nuevo selector interactivo en la ficha de detalle (`MediaDetailSheet`) que recuerda tu preferencia y actualiza el botón de solicitud (`Solicitar película en 4K` / `Solicitar 2 temp. en HD`), además de opciones rápidas en el menú contextual de películas.
+  - Enrutamiento inteligente en el BFF (`POST /api/request`): detecta automáticamente si Seerr tiene un servidor 4K dedicado o si usa una instancia única de Radarr/Sonarr con perfiles de calidad (`HD-1080p` vs `Ultra-HD` / `4K` / `2160p`), con soporte opcional para forzar IDs en `.env` (`RADARR_HD_PROFILE_ID`, `RADARR_4K_PROFILE_ID`, `SONARR_HD_PROFILE_ID`, `SONARR_4K_PROFILE_ID`).
+  - Etiqueta de calidad **`4K`** / **`HD`** en cada tarjeta de la pestaña **Pedidos**.
+- **Agrupación de capítulos por serie en `Descargas`:**
+  - Cuando Sonarr descarga varios episodios independientes de una misma serie, se agrupan automáticamente en una sola tarjeta desplegable (`SeriesDownloadGroupCardView`) con contador de capítulos, progreso combinado, velocidad agregada, ETA global, avisos resumidos y botón **«Cancelar todos»**.
+  - Al pulsar sobre la serie se despliega la lista ordenada de capítulos (`S01E01`, `S01E02`, …) con su progreso individual, alertas y botón de cancelación por episodio.
+
 ## [1.5.1] — 2026-12-09
 ### Corregido
 - **Toasts y errores visibles dentro de la ficha de detalle (`MediaDetailSheet`):** solucionado el problema por el que los avisos de error/éxito quedaban ocultos detrás del `.sheet()` modal de SwiftUI; ahora se muestran encima de la ficha junto a un banner de error explícito si Seerr rechaza una solicitud.

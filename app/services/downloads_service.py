@@ -482,6 +482,10 @@ class DownloadsService:
                     matched_hashes.add(str(torrent["hash"]).strip().lower())
 
             series = primary.get("series") or {}
+            raw_series_id = primary.get("seriesId")
+            if not isinstance(raw_series_id, int):
+                raw_series_id = series.get("id") if isinstance(series.get("id"), int) else None
+            series_id: Optional[int] = raw_series_id if isinstance(raw_series_id, int) and raw_series_id > 0 else None
             series_title = str(series.get("title") or "").strip()
             release_name = str(primary.get("title") or (torrent.get("name") if torrent else "") or "").strip()
 
@@ -497,24 +501,34 @@ class DownloadsService:
 
             ep_coords.sort(key=lambda t: (t[0], t[1]))
             subtitle: Optional[str] = None
+            season_number: Optional[int] = None
+            episode_number: Optional[int] = None
+            episode_code: Optional[str] = None
 
             if len(ep_coords) == 1:
                 s_num, e_num, ep_title = ep_coords[0]
+                season_number = s_num
+                episode_number = e_num
                 code = f"S{s_num:02d}E{e_num:02d}"
+                episode_code = code
                 title = f"{series_title} - {code}" if series_title else f"{code} · {release_name}"
                 subtitle = ep_title or (release_name if release_name != title else None)
             elif len(ep_coords) > 1:
                 seasons_set = sorted({s for s, _, _ in ep_coords})
+                season_number = seasons_set[0]
+                episode_number = ep_coords[0][1]
                 if len(seasons_set) == 1:
                     s_num = seasons_set[0]
                     min_e = ep_coords[0][1]
                     max_e = ep_coords[-1][1]
+                    episode_code = f"S{s_num:02d} E{min_e:02d}–E{max_e:02d}"
                     title = (
                         f"{series_title} - S{s_num:02d} (E{min_e:02d}–E{max_e:02d})"
                         if series_title
                         else f"S{s_num:02d} (E{min_e:02d}–E{max_e:02d})"
                     )
                 else:
+                    episode_code = f"Pack ({len(ep_coords)} eps)"
                     title = (
                         f"{series_title} - Pack ({len(ep_coords)} eps)"
                         if series_title
@@ -573,6 +587,11 @@ class DownloadsService:
                     alert_messages=alert_messages,
                     can_blocklist=True,
                     episode_count=max(1, len(ep_coords) or len(group_records)),
+                    series_id=series_id,
+                    series_title=series_title or None,
+                    season_number=season_number,
+                    episode_number=episode_number,
+                    episode_code=episode_code,
                 )
             )
 

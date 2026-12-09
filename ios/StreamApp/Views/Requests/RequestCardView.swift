@@ -63,10 +63,29 @@ struct RequestCardView: View {
                     statusBadge
                 }
 
-                Text(metadataLine)
-                    .font(.system(.caption, design: .rounded).weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(metadataLine)
+                        .font(.system(.caption, design: .rounded).weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+
+                    let is4k = item.is4k || item.resolvedQualityLabel.uppercased() == "4K"
+                    Text(item.resolvedQualityLabel)
+                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                        .foregroundStyle(is4k ? Color(red: 0.78, green: 0.68, blue: 1.0) : .white.opacity(0.75))
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2)
+                        .background(
+                            is4k ? AppleTheme.indigo.opacity(0.24) : Color.white.opacity(0.09),
+                            in: Capsule()
+                        )
+                        .overlay(
+                            Capsule().strokeBorder(
+                                is4k ? AppleTheme.indigo.opacity(0.45) : Color.white.opacity(0.12),
+                                lineWidth: 0.5
+                            )
+                        )
+                }
 
                 if let reason = item.statusReason, !reason.isEmpty {
                     let tint = reasonTint(item.statusStage)

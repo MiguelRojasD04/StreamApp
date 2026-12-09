@@ -4,6 +4,7 @@ from typing import Literal, Optional, Union
 from pydantic import BaseModel, Field
 
 MediaType = Literal["movie", "tv"]
+QualityTier = Literal["hd", "4k"]
 MediaAvailability = Literal[
     "available",
     "partially_available",
@@ -114,6 +115,7 @@ class MediaRequestPayload(BaseModel):
     media_id: int = Field(..., gt=0)
     seasons: Optional[Union[list[int], Literal["all"]]] = None
     is_4k: bool = False
+    quality: Optional[QualityTier] = None
 
 
 class MediaRequestResponse(BaseModel):
@@ -124,6 +126,8 @@ class MediaRequestResponse(BaseModel):
     media_type: MediaType
     media_id: int
     status: str = "pending"
+    quality: QualityTier = "hd"
+    profile_name: Optional[str] = None
     message: str
 
 
@@ -170,6 +174,7 @@ class UserRequestItem(BaseModel):
     requested_by: Optional[str] = None
     created_at: Optional[str] = None
     is_4k: bool = False
+    quality_label: Optional[str] = None
     status_stage: Optional[DiagnosticStage] = None
     status_reason: Optional[str] = None
 

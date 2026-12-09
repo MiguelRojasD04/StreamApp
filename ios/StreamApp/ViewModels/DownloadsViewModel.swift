@@ -11,6 +11,7 @@ final class DownloadsViewModel: ObservableObject {
     @Published var errorMessage: String?
     @Published var lastUpdated: Date?
     @Published var expandedAlertIDs: Set<String> = []
+    @Published var expandedSeriesGroupIDs: Set<String> = []
     @Published var pendingDeleteItem: DownloadItem?
 
     private var pollingTask: Task<Void, Never>?
@@ -18,6 +19,60 @@ final class DownloadsViewModel: ObservableObject {
 
     var failedServices: [ServiceStatusNote] {
         serviceNotes.filter { !$0.ok && $0.configured }
+    }
+
+    /// Agrupa capítulos independientes de una misma serie en Sonarr (>= 2 descargas) manteniendo el orden de prioridad.
+    var displayEntries: [DownloadDisplayEntry] {
+        var itemsBySeriesKey: [String: [DownloadItem]] = [:]
+        for item in items {
+            if let key = item.seriesGroupKey {
+                itemsBySeriesKey[key, default: []].append(item)
+            }
+        }
+
+        var emittedKeys: Set<String> = []
+        var entries: [DownloadDisplayEntry] = []
+
+        for item in items {
+            if let key = item.seriesGroupKey,
+               let groupItems = itemsBySeriesKey[key],
+               groupItems.count >= 2 {
+                if emittedKeys.contains(key) { continue }
+                emittedKeys.insert(key)
+
+                let sortedChildren = groupItems.sorted { lhs, rhs in
+                    let ls = lhs.seasonNumber ?? Int.max
+                    let rs = rhs.seasonNumber ?? Int.max
+                    if ls != rs { return ls < rs }
+                    let le = lhs.episodeNumber ?? Int.max
+                    let re = rhs.episodeNumber ?? Int.max
+                    if le != re { return le < re }
+                    return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+                }
+                let seriesTitle = sortedChildren.compactMap(\.resolvedSeriesTitle).first ?? item.title
+                let group = SeriesDownloadGroup(
+                    id: key,
+                    seriesTitle: seriesTitle,
+                    items: sortedChildren
+                )
+                entries.append(.seriesGroup(group))
+            } else {
+                entries.append(.single(item))
+            }
+        }
+
+        return entries
+    }
+
+    func toggleSeriesGroup(for id: String) {
+        Haptics.selection()
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
+            if expandedSeriesGroupIDs.contains(id) {
+                expandedSeriesGroupIDs.remove(id)
+            } else {
+                expandedSeriesGroupIDs.insert(id)
+            }
+        }
     }
 
     var overallProgress: Double? {

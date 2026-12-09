@@ -22,6 +22,7 @@ from app.schemas.media import (
     MediaRequestResponse,
     MediaSearchItem,
     MediaType,
+    QualityTier,
     RequestState,
     RequestsResponse,
     RequestsSummary,
@@ -115,6 +116,54 @@ def _short_date(raw: Optional[str]) -> Optional[str]:
     return None
 
 
+FOUR_K_MARKERS = ("2160", "4k", "ultra-hd", "ultra hd", "ultrahd", "uhd")
+HD_1080_MARKERS = ("1080", "full hd", "fullhd", "fhd")
+HD_GENERIC_MARKERS = ("hd", "720")
+
+
+def _is_4k_profile_name(name: str) -> bool:
+    low = name.strip().lower()
+    return any(marker in low for marker in FOUR_K_MARKERS)
+
+
+def _match_quality_profile(
+    profiles: list[dict[str, Any]],
+    tier: QualityTier,
+) -> Optional[tuple[int, str]]:
+    """Selecciona el perfil de calidad de Radarr/Sonarr más adecuado para HD o 4K."""
+    normalized: list[tuple[int, str, str]] = []
+    for p in profiles:
+        pid = p.get("id")
+        pname = str(p.get("name") or "").strip()
+        if isinstance(pid, int) and pid > 0 and pname:
+            normalized.append((pid, pname, pname.lower()))
+
+    if not normalized:
+        return None
+
+    if tier == "4k":
+        # 1) Perfil puramente 4K / Ultra-HD / 2160p (sin 1080/720 en el nombre)
+        for pid, pname, low in normalized:
+            if _is_4k_profile_name(low) and "1080" not in low and "720" not in low:
+                return (pid, pname)
+        # 2) Perfil mixto que incluye 4K / 2160p (ej. "4K / 1080p")
+        for pid, pname, low in normalized:
+            if _is_4k_profile_name(low):
+                return (pid, pname)
+        return None
+
+    # tier == "hd"
+    # 1) Perfil explícito 1080p / Full HD sin marcadores 4K
+    for pid, pname, low in normalized:
+        if any(m in low for m in HD_1080_MARKERS) and not _is_4k_profile_name(low):
+            return (pid, pname)
+    # 2) Perfil genérico HD / 720p sin marcadores 4K
+    for pid, pname, low in normalized:
+        if any(m in low for m in HD_GENERIC_MARKERS) and not _is_4k_profile_name(low):
+            return (pid, pname)
+    return None
+
+
 class MediaService:
     """Normaliza Seerr, diagnostica estados de Procesando y coordina borrados totales."""
 
@@ -124,11 +173,20 @@ class MediaService:
         radarr_client: Optional[ArrClient] = None,
         sonarr_client: Optional[ArrClient] = None,
         qbit_client: Optional[QBittorrentClient] = None,
+        *,
+        radarr_hd_profile_id: Optional[int] = None,
+        radarr_4k_profile_id: Optional[int] = None,
+        sonarr_hd_profile_id: Optional[int] = None,
+        sonarr_4k_profile_id: Optional[int] = None,
     ) -> None:
         self.seerr = seerr_client
         self.radarr = radarr_client
         self.sonarr = sonarr_client
         self.qbit = qbit_client
+        self.radarr_hd_profile_id = radarr_hd_profile_id
+        self.radarr_4k_profile_id = radarr_4k_profile_id
+        self.sonarr_hd_profile_id = sonarr_hd_profile_id
+        self.sonarr_4k_profile_id = sonarr_4k_profile_id
 
     def _normalize_search_item(self, raw: dict[str, Any]) -> Optional[MediaSearchItem]:
         media_type = raw.get("mediaType")
@@ -656,10 +714,123 @@ class MediaService:
             diagnostic=diagnostic,
         )
 
+    async def _resolve_quality_routing(
+        self,
+        media_type: MediaType,
+        tier: QualityTier,
+    ) -> tuple[bool, Optional[int], Optional[int], Optional[str], Optional[str]]:
+        """
+        Resuelve cómo enviar la calidad (HD o 4K) a Seerr sin romper setups de servidor único.
+        Devuelve (seerr_is_4k, server_id, profile_id, root_folder, profile_name).
+        """
+        arr_client = self.radarr if media_type == "movie" else self.sonarr
+        arr_label = "Radarr" if media_type == "movie" else "Sonarr"
+
+        explicit_profile_id: Optional[int]
+        if media_type == "movie":
+            explicit_profile_id = self.radarr_4k_profile_id if tier == "4k" else self.radarr_hd_profile_id
+        else:
+            explicit_profile_id = self.sonarr_4k_profile_id if tier == "4k" else self.sonarr_hd_profile_id
+
+        async def _safe_seerr_servers() -> list[dict[str, Any]]:
+            try:
+                return (
+                    await self.seerr.get_radarr_servers()
+                    if media_type == "movie"
+                    else await self.seerr.get_sonarr_servers()
+                )
+            except ServiceClientError:
+                return []
+
+        async def _safe_arr_profiles() -> list[dict[str, Any]]:
+            if not arr_client or not arr_client.is_configured:
+                return []
+            try:
+                return await arr_client.get_quality_profiles()
+            except ServiceClientError:
+                return []
+
+        seerr_servers, arr_profiles = await asyncio.gather(
+            _safe_seerr_servers(),
+            _safe_arr_profiles(),
+        )
+
+        profiles_by_id = {
+            int(p["id"]): str(p.get("name") or "").strip()
+            for p in arr_profiles
+            if isinstance(p.get("id"), int) and p.get("name")
+        }
+
+        srv_4k = next(
+            (s for s in seerr_servers if s.get("is4k") is True and s.get("isDefault") is True),
+            None,
+        ) or next((s for s in seerr_servers if s.get("is4k") is True), None)
+
+        srv_hd = next(
+            (s for s in seerr_servers if not s.get("is4k") and s.get("isDefault") is True),
+            None,
+        ) or next((s for s in seerr_servers if not s.get("is4k")), None)
+
+        # 1) Si el usuario pidió 4K y Seerr tiene servidor 4K dedicado (sin override de perfil en servidor único)
+        if tier == "4k" and srv_4k is not None and explicit_profile_id is None:
+            srv_id = srv_4k.get("id") if isinstance(srv_4k.get("id"), int) else None
+            root_dir = str(srv_4k.get("activeDirectory") or "").strip() or None
+            active_pid = srv_4k.get("activeProfileId")
+            pname = (
+                profiles_by_id.get(active_pid)
+                if isinstance(active_pid, int)
+                else None
+            ) or str(srv_4k.get("name") or "Servidor 4K")
+            return (True, srv_id, None, root_dir, pname)
+
+        # 2) Servidor único (el caso habitual): enrutar vía serverId por defecto + profileId
+        default_server = srv_hd
+        server_id = (
+            int(default_server["id"])
+            if default_server and isinstance(default_server.get("id"), int)
+            else None
+        )
+        root_folder = (
+            str(default_server.get("activeDirectory") or "").strip() or None
+            if default_server
+            else None
+        )
+
+        # 2a) Override explícito vía variables de entorno (.env)
+        if explicit_profile_id is not None:
+            pname = profiles_by_id.get(explicit_profile_id) or f"Perfil #{explicit_profile_id}"
+            return (False, server_id, explicit_profile_id, root_folder, pname)
+
+        # 2b) Auto-detección por nombre del perfil de calidad en Radarr/Sonarr
+        matched = _match_quality_profile(arr_profiles, tier)
+        if matched is not None:
+            pid, pname = matched
+            return (False, server_id, pid, root_folder, pname)
+
+        # 2c) Si pidieron 4K pero no hay ni servidor 4K en Seerr ni perfil 4K/2160p/Ultra-HD en Radarr/Sonarr
+        if tier == "4k":
+            if arr_profiles:
+                env_var = "RADARR_4K_PROFILE_ID" if media_type == "movie" else "SONARR_4K_PROFILE_ID"
+                raise ValueError(
+                    f"No se encontró un perfil 4K/2160p/Ultra-HD en {arr_label} ni un servidor 4K en Seerr. "
+                    f"Crea un perfil 4K en {arr_label} o configura {env_var} en .env."
+                )
+            # Si no pudimos consultar los perfiles de *arr (ej. servicio no configurado), delegar is4k=True a Seerr
+            return (True, None, None, None, "4K")
+
+        # Para HD sin perfil explícito encontrado, usar el perfil por defecto configurado en Seerr
+        return (False, server_id, None, root_folder, None)
+
     async def create_request(self, payload: MediaRequestPayload) -> MediaRequestResponse:
         seasons_arg = payload.seasons
         if payload.media_type == "tv" and isinstance(seasons_arg, list) and len(seasons_arg) == 0:
             raise ValueError("Debes seleccionar al menos una temporada para solicitar la serie.")
+
+        requested_tier: QualityTier = (
+            payload.quality
+            if payload.quality is not None
+            else ("4k" if payload.is_4k else "hd")
+        )
 
         tvdb_id: Optional[int] = None
         if payload.media_type == "tv":
@@ -672,20 +843,30 @@ class MediaService:
             except ServiceClientError:
                 tvdb_id = None
 
+        seerr_is_4k, server_id, profile_id, root_folder, profile_name = (
+            await self._resolve_quality_routing(payload.media_type, requested_tier)
+        )
+
         try:
             result = await self.seerr.create_request(
                 media_type=payload.media_type,
                 media_id=payload.media_id,
                 seasons=seasons_arg,
-                is_4k=payload.is_4k,
+                is_4k=seerr_is_4k,
                 tvdb_id=tvdb_id,
+                server_id=server_id,
+                profile_id=profile_id,
+                root_folder=root_folder,
             )
         except ServiceClientError as exc:
             logger.warning(
-                "Error creando solicitud en Seerr (type=%s, id=%s, seasons=%s, tvdb_id=%s): %s",
+                "Error creando solicitud en Seerr (type=%s, id=%s, seasons=%s, quality=%s, profile_id=%s, is4k=%s, tvdb_id=%s): %s",
                 payload.media_type,
                 payload.media_id,
                 seasons_arg,
+                requested_tier,
+                profile_id,
+                seerr_is_4k,
                 tvdb_id,
                 exc.message,
             )
@@ -696,13 +877,17 @@ class MediaService:
         status_text = "approved" if status_code == 2 else "pending"
 
         kind_label = "Película" if payload.media_type == "movie" else "Serie"
+        tier_label = "4K" if requested_tier == "4k" else "HD"
+        profile_suffix = f" ({profile_name})" if profile_name else ""
         return MediaRequestResponse(
             success=True,
             request_id=request_id if isinstance(request_id, int) else None,
             media_type=payload.media_type,
             media_id=payload.media_id,
             status=status_text,
-            message=f"{kind_label} solicitada correctamente en Seerr.",
+            quality=requested_tier,
+            profile_name=profile_name,
+            message=f"{kind_label} solicitada en {tier_label}{profile_suffix}.",
         )
 
     async def trigger_arr_search(self, *, media_type: MediaType, tmdb_id: int) -> TriggerSearchResponse:
@@ -1059,20 +1244,43 @@ class MediaService:
         meta_task = asyncio.gather(*(_fetch_meta(mt, tid) for mt, tid in unique_targets))
         radarr_movies_task = _safe_call(self.radarr.get_movies()) if (self.radarr and self.radarr.is_configured) else asyncio.sleep(0, result=[])
         sonarr_series_task = _safe_call(self.sonarr.get_all_series()) if (self.sonarr and self.sonarr.is_configured) else asyncio.sleep(0, result=[])
+        radarr_profiles_task = _safe_call(self.radarr.get_quality_profiles()) if (self.radarr and self.radarr.is_configured) else asyncio.sleep(0, result=[])
+        sonarr_profiles_task = _safe_call(self.sonarr.get_quality_profiles()) if (self.sonarr and self.sonarr.is_configured) else asyncio.sleep(0, result=[])
         radarr_q_task = _safe_call(self.radarr.get_queue()) if (self.radarr and self.radarr.is_configured) else asyncio.sleep(0, result=[])
         sonarr_q_task = _safe_call(self.sonarr.get_queue()) if (self.sonarr and self.sonarr.is_configured) else asyncio.sleep(0, result=[])
         qbit_task = _safe_call(self.qbit.get_torrents()) if (self.qbit and self.qbit.is_configured) else asyncio.sleep(0, result=[])
 
-        meta_pairs, radarr_movies, sonarr_series, radarr_q, sonarr_q, qbit_torrents = await asyncio.gather(
+        (
+            meta_pairs,
+            radarr_movies,
+            sonarr_series,
+            radarr_profiles,
+            sonarr_profiles,
+            radarr_q,
+            sonarr_q,
+            qbit_torrents,
+        ) = await asyncio.gather(
             meta_task,
             radarr_movies_task,
             sonarr_series_task,
+            radarr_profiles_task,
+            sonarr_profiles_task,
             radarr_q_task,
             sonarr_q_task,
             qbit_task,
         )
 
         meta_by_key: dict[tuple[MediaType, int], dict[str, Any]] = dict(meta_pairs)
+        radarr_profile_names = {
+            int(p["id"]): str(p.get("name") or "").strip()
+            for p in radarr_profiles
+            if isinstance(p.get("id"), int) and p.get("name")
+        }
+        sonarr_profile_names = {
+            int(p["id"]): str(p.get("name") or "").strip()
+            for p in sonarr_profiles
+            if isinstance(p.get("id"), int) and p.get("name")
+        }
 
         movies_by_tmdb = {int(m["tmdbId"]): m for m in radarr_movies if isinstance(m.get("tmdbId"), int)}
         movies_by_id = {int(m["id"]): m for m in radarr_movies if isinstance(m.get("id"), int)}
@@ -1170,6 +1378,17 @@ class MediaService:
                 torrent_by_hash=torrent_by_hash,
             )
 
+            entry_is_4k = bool(entry.get("is4k", False))
+            req_profile_id = entry.get("profileId")
+            profile_map = radarr_profile_names if m_type == "movie" else sonarr_profile_names
+            explicit_4k_id = self.radarr_4k_profile_id if m_type == "movie" else self.sonarr_4k_profile_id
+            if not entry_is_4k and isinstance(req_profile_id, int):
+                if explicit_4k_id is not None and req_profile_id == explicit_4k_id:
+                    entry_is_4k = True
+                elif req_profile_id in profile_map and _is_4k_profile_name(profile_map[req_profile_id]):
+                    entry_is_4k = True
+            quality_label = "4K" if entry_is_4k else "HD"
+
             items.append(
                 UserRequestItem(
                     request_id=req_id,
@@ -1187,7 +1406,8 @@ class MediaService:
                     requested_seasons=seasons_nums,
                     requested_by=str(requested_by).strip() if requested_by else None,
                     created_at=entry.get("createdAt") or entry.get("updatedAt"),
-                    is_4k=bool(entry.get("is4k", False)),
+                    is_4k=entry_is_4k,
+                    quality_label=quality_label,
                     status_stage=status_stage,
                     status_reason=status_reason,
                 )

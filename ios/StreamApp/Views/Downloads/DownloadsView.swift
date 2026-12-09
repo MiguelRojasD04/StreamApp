@@ -69,40 +69,65 @@ struct DownloadsView: View {
                     }
                 } else {
                     Section {
-                        ForEach(downloadsVM.items) { item in
-                            DownloadCardView(
-                                item: item,
-                                isAlertExpanded: downloadsVM.expandedAlertIDs.contains(item.id),
-                                onToggleAlert: { downloadsVM.toggleAlert(for: item.id) },
-                                onCancelTap: { downloadsVM.pendingDeleteItem = item }
-                            )
-                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
-                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                Button(role: .destructive) {
-                                    Haptics.medium()
-                                    downloadsVM.pendingDeleteItem = item
-                                } label: {
-                                    Label("Cancelar", systemImage: "trash")
-                                }
-                            }
-                            .contextMenu {
-                                if let release = item.releaseName ?? item.subtitle {
-                                    Button {
-                                        #if canImport(UIKit)
-                                        UIPasteboard.general.string = release
-                                        #endif
-                                        toast.show("Nombre del release copiado.", style: .info, duration: .seconds(2))
+                        ForEach(downloadsVM.displayEntries) { entry in
+                            switch entry {
+                            case .seriesGroup(let group):
+                                SeriesDownloadGroupCardView(
+                                    group: group,
+                                    isExpanded: downloadsVM.expandedSeriesGroupIDs.contains(group.id),
+                                    expandedAlertIDs: downloadsVM.expandedAlertIDs,
+                                    onToggleExpand: { downloadsVM.toggleSeriesGroup(for: group.id) },
+                                    onToggleAlert: { id in downloadsVM.toggleAlert(for: id) },
+                                    onCancelEpisode: { ep in downloadsVM.pendingDeleteItem = ep },
+                                    onCancelAll: { downloadsVM.pendingDeleteItem = group.asGroupDeleteItem }
+                                )
+                                .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                                .listRowBackground(Color.clear)
+                                .listRowSeparator(.hidden)
+                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                    Button(role: .destructive) {
+                                        Haptics.medium()
+                                        downloadsVM.pendingDeleteItem = group.asGroupDeleteItem
                                     } label: {
-                                        Label("Copiar release", systemImage: "doc.on.doc")
+                                        Label("Cancelar todos", systemImage: "trash")
                                     }
                                 }
-                                Button(role: .destructive) {
-                                    Haptics.medium()
-                                    downloadsVM.pendingDeleteItem = item
-                                } label: {
-                                    Label("Cancelar / Borrar", systemImage: "trash")
+
+                            case .single(let item):
+                                DownloadCardView(
+                                    item: item,
+                                    isAlertExpanded: downloadsVM.expandedAlertIDs.contains(item.id),
+                                    onToggleAlert: { downloadsVM.toggleAlert(for: item.id) },
+                                    onCancelTap: { downloadsVM.pendingDeleteItem = item }
+                                )
+                                .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                                .listRowBackground(Color.clear)
+                                .listRowSeparator(.hidden)
+                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                    Button(role: .destructive) {
+                                        Haptics.medium()
+                                        downloadsVM.pendingDeleteItem = item
+                                    } label: {
+                                        Label("Cancelar", systemImage: "trash")
+                                    }
+                                }
+                                .contextMenu {
+                                    if let release = item.releaseName ?? item.subtitle {
+                                        Button {
+                                            #if canImport(UIKit)
+                                            UIPasteboard.general.string = release
+                                            #endif
+                                            toast.show("Nombre del release copiado.", style: .info, duration: .seconds(2))
+                                        } label: {
+                                            Label("Copiar release", systemImage: "doc.on.doc")
+                                        }
+                                    }
+                                    Button(role: .destructive) {
+                                        Haptics.medium()
+                                        downloadsVM.pendingDeleteItem = item
+                                    } label: {
+                                        Label("Cancelar / Borrar", systemImage: "trash")
+                                    }
                                 }
                             }
                         }

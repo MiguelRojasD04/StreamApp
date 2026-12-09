@@ -143,6 +143,8 @@ def test_search_detail_and_request_via_seerr() -> None:
         assert detail["seasons"][1]["availability"] == "unavailable"
         assert detail["seasons"][1]["requestable"] is True
 
+        app.state.seerr_client.get_sonarr_servers = AsyncMock(return_value=[])
+        app.state.sonarr_client.get_quality_profiles = AsyncMock(return_value=[])
         app.state.seerr_client.create_request = AsyncMock(return_value={"id": 42, "status": 2})
         req_resp = client.post(
             "/api/request",
@@ -156,6 +158,9 @@ def test_search_detail_and_request_via_seerr() -> None:
             seasons=[2],
             is_4k=False,
             tvdb_id=None,
+            server_id=None,
+            profile_id=None,
+            root_folder=None,
         )
 
 
@@ -568,6 +573,12 @@ def test_list_and_cancel_requests() -> None:
                 }
             ]
         )
+        app.state.radarr_client.get_quality_profiles = AsyncMock(
+            return_value=[{"id": 4, "name": "HD-1080p"}, {"id": 5, "name": "Ultra-HD"}]
+        )
+        app.state.sonarr_client.get_quality_profiles = AsyncMock(
+            return_value=[{"id": 4, "name": "HD-1080p"}, {"id": 6, "name": "4K-2160p"}]
+        )
         app.state.radarr_client.get_queue = AsyncMock(return_value=[])
         app.state.sonarr_client.get_queue = AsyncMock(return_value=[])
         app.state.qbit_client.get_torrents = AsyncMock(return_value=[])
@@ -581,6 +592,8 @@ def test_list_and_cancel_requests() -> None:
         assert "Faltan 3 de 12 episodios" in body["items"][0]["status_reason"]
         assert body["items"][1]["status_stage"] == "missing_release"
         assert "Sin release" in body["items"][1]["status_reason"]
+        assert body["items"][0]["quality_label"] == "HD"
+        assert body["items"][1]["quality_label"] == "HD"
 
         del_resp = client.delete("/api/requests/502")
         assert del_resp.status_code == 200
@@ -626,6 +639,158 @@ def test_processing_diagnostic_and_manual_search() -> None:
         assert search_resp.status_code == 200
         assert search_resp.json()["service"] == "sonarr"
         app.state.sonarr_client.trigger_series_search.assert_awaited_once_with(12)
+
+
+def test_quality_selection_hd_and_4k_routing() -> None:
+    app = create_app(_make_test_settings())
+    with TestClient(app) as client:
+        # 1) Servidor único Radarr con perfiles HD-1080p (4) y Ultra-HD (5)
+        app.state.seerr_client.get_radarr_servers = AsyncMock(
+            return_value=[
+                {
+                    "id": 0,
+                    "name": "Radarr",
+                    "is4k": False,
+                    "isDefault": True,
+                    "activeProfileId": 4,
+                    "activeDirectory": "/movies",
+                }
+            ]
+        )
+        app.state.radarr_client.get_quality_profiles = AsyncMock(
+            return_value=[
+                {"id": 1, "name": "Any"},
+                {"id": 4, "name": "HD-1080p"},
+                {"id": 5, "name": "Ultra-HD"},
+            ]
+        )
+        app.state.seerr_client.create_request = AsyncMock(return_value={"id": 101, "status": 2})
+
+        r_4k = client.post(
+            "/api/request",
+            json={"media_type": "movie", "media_id": 693134, "quality": "4k", "is_4k": True},
+        )
+        assert r_4k.status_code == 201
+        body_4k = r_4k.json()
+        assert body_4k["quality"] == "4k"
+        assert body_4k["profile_name"] == "Ultra-HD"
+        assert "4K" in body_4k["message"]
+        app.state.seerr_client.create_request.assert_awaited_with(
+            media_type="movie",
+            media_id=693134,
+            seasons=None,
+            is_4k=False,
+            tvdb_id=None,
+            server_id=0,
+            profile_id=5,
+            root_folder="/movies",
+        )
+
+        r_hd = client.post(
+            "/api/request",
+            json={"media_type": "movie", "media_id": 693134, "quality": "hd", "is_4k": False},
+        )
+        assert r_hd.status_code == 201
+        body_hd = r_hd.json()
+        assert body_hd["quality"] == "hd"
+        assert body_hd["profile_name"] == "HD-1080p"
+        app.state.seerr_client.create_request.assert_awaited_with(
+            media_type="movie",
+            media_id=693134,
+            seasons=None,
+            is_4k=False,
+            tvdb_id=None,
+            server_id=0,
+            profile_id=4,
+            root_folder="/movies",
+        )
+
+        # 2) Servidor 4K dedicado en Seerr -> envía is_4k=True
+        app.state.seerr_client.get_radarr_servers = AsyncMock(
+            return_value=[
+                {"id": 0, "name": "Radarr HD", "is4k": False, "isDefault": True, "activeDirectory": "/movies"},
+                {"id": 1, "name": "Radarr 4K", "is4k": True, "isDefault": True, "activeDirectory": "/movies-4k"},
+            ]
+        )
+        r_srv4k = client.post(
+            "/api/request",
+            json={"media_type": "movie", "media_id": 157336, "quality": "4k", "is_4k": True},
+        )
+        assert r_srv4k.status_code == 201
+        app.state.seerr_client.create_request.assert_awaited_with(
+            media_type="movie",
+            media_id=157336,
+            seasons=None,
+            is_4k=True,
+            tvdb_id=None,
+            server_id=1,
+            profile_id=None,
+            root_folder="/movies-4k",
+        )
+
+        # 3) Sin servidor 4K ni perfil 4K en Radarr -> error 400 explicativo
+        app.state.seerr_client.get_radarr_servers = AsyncMock(
+            return_value=[{"id": 0, "name": "Radarr", "is4k": False, "isDefault": True}]
+        )
+        app.state.radarr_client.get_quality_profiles = AsyncMock(
+            return_value=[{"id": 4, "name": "HD-1080p"}]
+        )
+        r_missing = client.post(
+            "/api/request",
+            json={"media_type": "movie", "media_id": 157336, "quality": "4k", "is_4k": True},
+        )
+        assert r_missing.status_code == 400
+        assert "perfil 4K" in r_missing.json()["detail"]
+
+
+def test_sonarr_separate_episodes_include_series_grouping_metadata() -> None:
+    app = create_app(_make_test_settings())
+    with TestClient(app) as client:
+        app.state.radarr_client.get_queue = AsyncMock(return_value=[])
+        app.state.sonarr_client.get_queue = AsyncMock(
+            return_value=[
+                {
+                    "id": 301,
+                    "seriesId": 77,
+                    "title": "Stranger.Things.S01E01.2160p.WEB-DL",
+                    "downloadId": "HASH_EP1",
+                    "status": "downloading",
+                    "quality": {"quality": {"name": "WEBDL-2160p"}},
+                    "languages": [{"name": "Spanish"}],
+                    "series": {"id": 77, "title": "Stranger Things"},
+                    "episode": {"seasonNumber": 1, "episodeNumber": 1, "title": "Chapter One"},
+                },
+                {
+                    "id": 302,
+                    "seriesId": 77,
+                    "title": "Stranger.Things.S01E02.2160p.WEB-DL",
+                    "downloadId": "HASH_EP2",
+                    "status": "downloading",
+                    "quality": {"quality": {"name": "WEBDL-2160p"}},
+                    "languages": [{"name": "Spanish"}],
+                    "series": {"id": 77, "title": "Stranger Things"},
+                    "episode": {"seasonNumber": 1, "episodeNumber": 2, "title": "Chapter Two"},
+                },
+            ]
+        )
+        app.state.qbit_client.get_torrents = AsyncMock(
+            return_value=[
+                {"hash": "hash_ep1", "name": "Stranger.Things.S01E01", "state": "downloading", "progress": 0.4, "dlspeed": 5 * 1024**2, "size": 2 * 1024**3, "completed": 800 * 1024**2, "eta": 300},
+                {"hash": "hash_ep2", "name": "Stranger.Things.S01E02", "state": "downloading", "progress": 0.6, "dlspeed": 7 * 1024**2, "size": 2 * 1024**3, "completed": 1200 * 1024**2, "eta": 180},
+            ]
+        )
+
+        resp = client.get("/api/downloads")
+        assert resp.status_code == 200
+        items = resp.json()["items"]
+        assert len(items) == 2
+        for item in items:
+            assert item["series_id"] == 77
+            assert item["series_title"] == "Stranger Things"
+            assert item["season_number"] == 1
+        codes = sorted(item["episode_code"] for item in items)
+        assert codes == ["S01E01", "S01E02"]
+
 
 
 

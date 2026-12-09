@@ -125,6 +125,7 @@ final class ExploreViewModel: ObservableObject {
 
     func quickRequestMovie(
         item: MediaSearchItem,
+        quality: RequestQuality = .hd,
         client: APIClient?,
         toast: ToastManager
     ) async -> Bool {
@@ -138,7 +139,8 @@ final class ExploreViewModel: ObservableObject {
             mediaType: .movie,
             mediaId: item.mediaId,
             seasons: nil,
-            is4k: false
+            is4k: quality.is4k,
+            quality: quality
         )
 
         do {

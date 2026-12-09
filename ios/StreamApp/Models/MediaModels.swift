@@ -19,6 +19,45 @@ enum MediaType: String, Codable, Sendable, Hashable {
     }
 }
 
+enum RequestQuality: String, CaseIterable, Codable, Identifiable, Sendable, Hashable {
+    case hd = "hd"
+    case uhd4k = "4k"
+
+    var id: String { rawValue }
+
+    var shortLabel: String {
+        switch self {
+        case .hd: return "HD"
+        case .uhd4k: return "4K"
+        }
+    }
+
+    var titleLabel: String {
+        switch self {
+        case .hd: return "HD · 1080p"
+        case .uhd4k: return "4K · 2160p"
+        }
+    }
+
+    var subtitleLabel: String {
+        switch self {
+        case .hd: return "Descarga rápida · menor peso"
+        case .uhd4k: return "Ultra HD · máxima calidad"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .hd: return "tv"
+        case .uhd4k: return "sparkles.tv"
+        }
+    }
+
+    var is4k: Bool {
+        self == .uhd4k
+    }
+}
+
 enum MediaAvailability: String, Codable, Sendable, Hashable {
     case available
     case partiallyAvailable = "partially_available"
@@ -222,12 +261,14 @@ struct MediaRequestPayload: Encodable, Sendable {
     let mediaId: Int
     let seasons: [Int]?
     let is4k: Bool
+    let quality: RequestQuality
 
     enum CodingKeys: String, CodingKey {
         case mediaType = "media_type"
         case mediaId = "media_id"
         case seasons
         case is4k = "is_4k"
+        case quality
     }
 }
 
@@ -237,6 +278,8 @@ struct MediaRequestResponse: Codable, Sendable {
     let mediaType: MediaType
     let mediaId: Int
     let status: String
+    let quality: String?
+    let profileName: String?
     let message: String
 
     enum CodingKeys: String, CodingKey {
@@ -245,6 +288,8 @@ struct MediaRequestResponse: Codable, Sendable {
         case mediaType = "media_type"
         case mediaId = "media_id"
         case status
+        case quality
+        case profileName = "profile_name"
         case message
     }
 }
@@ -307,10 +352,18 @@ struct UserRequestItem: Codable, Identifiable, Hashable, Sendable {
     let requestedBy: String?
     let createdAt: String?
     let is4k: Bool
+    let qualityLabel: String?
     let statusStage: DiagnosticStage?
     let statusReason: String?
 
     var id: Int { requestId }
+
+    var resolvedQualityLabel: String {
+        if let qualityLabel, !qualityLabel.isEmpty {
+            return qualityLabel
+        }
+        return is4k ? "4K" : "HD"
+    }
 
     var isDeclinedOrFailed: Bool {
         requestStatus == .declined || requestStatus == .failed
@@ -346,6 +399,7 @@ struct UserRequestItem: Codable, Identifiable, Hashable, Sendable {
         case requestedBy = "requested_by"
         case createdAt = "created_at"
         case is4k = "is_4k"
+        case qualityLabel = "quality_label"
         case statusStage = "status_stage"
         case statusReason = "status_reason"
     }

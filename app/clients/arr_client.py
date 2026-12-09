@@ -177,6 +177,11 @@ class ArrClient:
                     blocklist=blocklist,
                 )
 
+    async def get_quality_profiles(self) -> list[dict[str, Any]]:
+        """Obtiene los perfiles de calidad configurados en Radarr o Sonarr."""
+        data = await self._request("GET", "/api/v3/qualityprofile")
+        return [item for item in data if isinstance(item, dict)] if isinstance(data, list) else []
+
     async def health_check(self) -> dict[str, Any]:
         """Comprueba conectividad y versión del servicio *arr."""
         started = time.perf_counter()

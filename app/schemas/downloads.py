@@ -45,6 +45,11 @@ class DownloadItem(BaseModel):
     alert_messages: list[str] = Field(default_factory=list)
     can_blocklist: bool = False
     episode_count: int = 1
+    series_id: Optional[int] = None
+    series_title: Optional[str] = None
+    season_number: Optional[int] = None
+    episode_number: Optional[int] = None
+    episode_code: Optional[str] = None
 
 
 class ServiceStatusNote(BaseModel):

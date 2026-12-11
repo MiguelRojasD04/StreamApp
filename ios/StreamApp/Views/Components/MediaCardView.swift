@@ -50,7 +50,11 @@ struct MediaCardView: View {
                             }
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
-                            .background(.ultraThinMaterial, in: Capsule())
+                            .background(Color(red: 0.09, green: 0.09, blue: 0.11).opacity(0.86), in: Capsule())
+                            .overlay(
+                                Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6)
+                            )
+                            .transaction { $0.animation = nil }
                         }
                         Spacer(minLength: 0)
                     }

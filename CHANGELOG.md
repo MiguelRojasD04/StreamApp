@@ -2,6 +2,12 @@
 
 Todos los cambios relevantes de **StreamApp** (App Nativa iOS SwiftUI + Backend BFF FastAPI) siguen [Versionado Semántico (SemVer)](https://semver.org/lang/es/).
 
+## [1.6.1] — 2026-12-11
+### Corregido
+- **Eliminado el parpadeo en las etiquetas `No disponible` y badges del catálogo (`Explorar`):**
+  - Sustituidos los fondos `.ultraThinMaterial` apilados sobre pósters en `LazyVGrid` (`MediaStatusPill`, estrella de nota y badges del Hero) por cápsulas oscuras translúcidas estables sin muestreo dinámico de `CABackdropLayer` ni animaciones implícitas (`.transaction { $0.animation = nil }`).
+  - Optimizado el polling en segundo plano de `DownloadsViewModel` para no disparar redibujados ni animaciones cada 15 s sobre la pestaña `Explorar` cuando la lista de descargas no ha cambiado.
+
 ## [1.6.0] — 2026-12-09
 ### Añadido
 - **Selector de calidad `HD (1080p)` / `4K (2160p)` al solicitar películas y series:**

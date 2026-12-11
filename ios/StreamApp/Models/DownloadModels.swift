@@ -344,7 +344,7 @@ enum DownloadDisplayEntry: Identifiable, Hashable, Sendable {
     }
 }
 
-struct ServiceStatusNote: Codable, Identifiable, Sendable {
+struct ServiceStatusNote: Codable, Identifiable, Equatable, Sendable {
     let service: DownloadSource
     let ok: Bool
     let configured: Bool
@@ -353,7 +353,7 @@ struct ServiceStatusNote: Codable, Identifiable, Sendable {
     var id: String { service.rawValue }
 }
 
-struct DownloadsSummary: Codable, Sendable {
+struct DownloadsSummary: Codable, Equatable, Sendable {
     let activeCount: Int
     let totalCount: Int
     let totalSpeedBps: Int

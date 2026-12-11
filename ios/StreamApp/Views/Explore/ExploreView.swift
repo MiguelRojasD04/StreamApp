@@ -258,7 +258,8 @@ struct ExploreView: View {
                             .foregroundStyle(.white)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3.5)
-                            .background(.ultraThinMaterial, in: Capsule())
+                            .background(Color(red: 0.09, green: 0.09, blue: 0.11).opacity(0.84), in: Capsule())
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6))
 
                         MediaStatusPill(
                             availability: item.availability,
@@ -279,7 +280,8 @@ struct ExploreView: View {
                             }
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3.5)
-                            .background(.ultraThinMaterial, in: Capsule())
+                            .background(Color(red: 0.09, green: 0.09, blue: 0.11).opacity(0.84), in: Capsule())
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6))
                         }
                     }
 
@@ -313,7 +315,9 @@ struct ExploreView: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
                         .background(
-                            item.availability == .unavailable ? AnyShapeStyle(AppleTheme.blue) : AnyShapeStyle(.ultraThinMaterial),
+                            item.availability == .unavailable
+                                ? AppleTheme.blue
+                                : Color(red: 0.14, green: 0.14, blue: 0.17).opacity(0.90),
                             in: Capsule()
                         )
                     }

@@ -98,10 +98,16 @@ final class DownloadsViewModel: ObservableObject {
         }
     }
 
-    func refresh(client: APIClient?, includeSeeding: Bool, showLoader: Bool = false) async {
+    func refresh(
+        client: APIClient?,
+        includeSeeding: Bool,
+        showLoader: Bool = false,
+        updateTimestamp: Bool = true
+    ) async {
         guard !inFlight else { return }
         guard let client else {
-            errorMessage = APIError.invalidServerURL.localizedDescription
+            let msg = APIError.invalidServerURL.localizedDescription
+            if errorMessage != msg { errorMessage = msg }
             return
         }
 
@@ -112,22 +118,35 @@ final class DownloadsViewModel: ObservableObject {
 
         defer {
             inFlight = false
-            isLoading = false
+            if isLoading { isLoading = false }
         }
 
         do {
             let response = try await client.getDownloads(includeSeeding: includeSeeding)
-            withAnimation(.easeInOut(duration: 0.25)) {
-                items = response.items
-                summary = response.summary
-                serviceNotes = response.services
+            let changed = items != response.items
+                || summary != response.summary
+                || serviceNotes != response.services
+
+            if changed {
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    items = response.items
+                    summary = response.summary
+                    serviceNotes = response.services
+                }
             }
-            errorMessage = nil
-            lastUpdated = Date()
+            if errorMessage != nil {
+                errorMessage = nil
+            }
+            if updateTimestamp || changed {
+                lastUpdated = Date()
+            }
         } catch is CancellationError {
             return
         } catch {
-            errorMessage = error.localizedDescription
+            let msg = error.localizedDescription
+            if errorMessage != msg {
+                errorMessage = msg
+            }
         }
     }
 
@@ -145,7 +164,8 @@ final class DownloadsViewModel: ObservableObject {
                 await self.refresh(
                     client: clientProvider(),
                     includeSeeding: includeSeedingProvider(),
-                    showLoader: false
+                    showLoader: false,
+                    updateTimestamp: isDownloadsTabActive
                 )
                 try? await Task.sleep(for: interval)
             }

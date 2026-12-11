@@ -24,10 +24,19 @@ struct MediaStatusPill: View {
 
     private var backgroundColor: Color {
         switch availability {
-        case .available: return AppleTheme.green.opacity(0.20)
-        case .partiallyAvailable: return AppleTheme.blue.opacity(0.22)
-        case .processing, .pending: return AppleTheme.orange.opacity(0.20)
-        case .unavailable: return Color.black.opacity(0.55)
+        case .available: return Color(red: 0.08, green: 0.22, blue: 0.13).opacity(0.92)
+        case .partiallyAvailable: return Color(red: 0.07, green: 0.17, blue: 0.30).opacity(0.92)
+        case .processing, .pending: return Color(red: 0.28, green: 0.18, blue: 0.06).opacity(0.92)
+        case .unavailable: return Color(red: 0.09, green: 0.09, blue: 0.11).opacity(0.86)
+        }
+    }
+
+    private var borderColor: Color {
+        switch availability {
+        case .available: return foregroundColor.opacity(0.40)
+        case .partiallyAvailable: return foregroundColor.opacity(0.40)
+        case .processing, .pending: return foregroundColor.opacity(0.42)
+        case .unavailable: return Color.white.opacity(0.18)
         }
     }
 
@@ -42,13 +51,14 @@ struct MediaStatusPill: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .background(.ultraThinMaterial, in: Capsule())
         .background(backgroundColor, in: Capsule())
         .overlay(
             Capsule()
-                .strokeBorder(foregroundColor.opacity(0.32), lineWidth: 0.6)
+                .strokeBorder(borderColor, lineWidth: 0.65)
         )
         .lineLimit(1)
+        .fixedSize()
+        .transaction { $0.animation = nil }
     }
 }
 

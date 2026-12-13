@@ -2,6 +2,10 @@
 
 Todos los cambios relevantes de **StreamApp** (App Nativa iOS SwiftUI + Backend BFF FastAPI) siguen [Versionado Semántico (SemVer)](https://semver.org/lang/es/).
 
+## [1.6.2] — 2026-12-13
+### Corregido
+- **Conexión HTTP por Tailscale (`100.x.y.z`):** eliminada la clave `NSAllowsLocalNetworking` de `Info.plist` (en iOS, tener `NSAllowsLocalNetworking=true` junto a `NSAllowsArbitraryLoads=true` hace que iOS ignore `NSAllowsArbitraryLoads` y bloquee conexiones HTTP hacia IPs `100.64.0.0/10` de Tailscale con error de App Transport Security). Ahora funcionan tanto LAN (`192.168.x.x`) como Tailscale (`100.x.y.z`) por HTTP y HTTPS.
+
 ## [1.6.1] — 2026-12-11
 ### Corregido
 - **Eliminado el parpadeo en las etiquetas `No disponible` y badges del catálogo (`Explorar`):**

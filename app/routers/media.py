@@ -13,6 +13,7 @@ from app.clients.base import (
 from app.schemas.media import (
     CancelRequestResponse,
     DeleteMediaResponse,
+    ForceMediaImportResponse,
     MediaDetailResponse,
     MediaRequestPayload,
     MediaRequestResponse,
@@ -123,6 +124,22 @@ async def trigger_media_search(
     service = _get_media_service(request)
     try:
         return await service.trigger_arr_search(media_type=media_type, tmdb_id=media_id)
+    except Exception as exc:  # noqa: BLE001
+        _raise_http_error(exc)
+
+
+@router.post("/media/{media_type}/{media_id}/import", response_model=ForceMediaImportResponse)
+async def force_media_import(
+    request: Request,
+    media_type: MediaType,
+    media_id: int,
+) -> ForceMediaImportResponse:
+    """Fuerza la importación manual en Radarr o Sonarr cuando la descarga ya está al 100 % y atascada."""
+    if media_id <= 0:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="ID multimedia inválido.")
+    service = _get_media_service(request)
+    try:
+        return await service.force_arr_import(media_type=media_type, tmdb_id=media_id)
     except Exception as exc:  # noqa: BLE001
         _raise_http_error(exc)
 

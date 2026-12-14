@@ -8,6 +8,7 @@ final class DownloadsViewModel: ObservableObject {
     @Published var serviceNotes: [ServiceStatusNote] = []
     @Published var isLoading: Bool = false
     @Published var isDeleting: Bool = false
+    @Published var importingItemIDs: Set<String> = []
     @Published var errorMessage: String?
     @Published var lastUpdated: Date?
     @Published var expandedAlertIDs: Set<String> = []
@@ -208,6 +209,31 @@ final class DownloadsViewModel: ObservableObject {
         } catch {
             toast.show(error.localizedDescription, style: .error)
             return false
+        }
+    }
+
+    func forceImport(
+        item: DownloadItem,
+        client: APIClient?,
+        includeSeeding: Bool,
+        toast: ToastManager
+    ) async {
+        guard let client else {
+            toast.show(APIError.invalidServerURL.localizedDescription, style: .error)
+            return
+        }
+        guard !importingItemIDs.contains(item.id) else { return }
+
+        importingItemIDs.insert(item.id)
+        defer { importingItemIDs.remove(item.id) }
+
+        do {
+            let response = try await client.forceImportDownload(source: item.source, itemId: item.itemId)
+            toast.show(response.message, style: .success, duration: .seconds(4))
+            try? await Task.sleep(for: .milliseconds(800))
+            await refresh(client: client, includeSeeding: includeSeeding, showLoader: false)
+        } catch {
+            toast.show(error.localizedDescription, style: .error, duration: .seconds(5))
         }
     }
 }

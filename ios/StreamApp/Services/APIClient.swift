@@ -155,6 +155,13 @@ struct APIClient: Sendable {
         )
     }
 
+    func forceImportMedia(type: MediaType, id: Int) async throws -> ForceMediaImportResponse {
+        try await perform(
+            method: "POST",
+            path: "/api/media/\(type.rawValue)/\(id)/import"
+        )
+    }
+
     func getRequests(take: Int = 50, skip: Int = 0) async throws -> RequestsResponse {
         try await perform(
             path: "/api/requests",
@@ -199,6 +206,14 @@ struct APIClient: Sendable {
                 URLQueryItem(name: "blocklist", value: blocklist ? "true" : "false"),
                 URLQueryItem(name: "deleteMedia", value: deleteMedia ? "true" : "false"),
             ]
+        )
+    }
+
+    func forceImportDownload(source: DownloadSource, itemId: String) async throws -> ForceImportResponse {
+        let encodedId = itemId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? itemId
+        return try await perform(
+            method: "POST",
+            path: "/api/downloads/\(source.rawValue)/\(encodedId)/import"
         )
     }
 

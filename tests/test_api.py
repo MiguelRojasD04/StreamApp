@@ -792,6 +792,187 @@ def test_sonarr_separate_episodes_include_series_grouping_metadata() -> None:
         assert codes == ["S01E01", "S01E02"]
 
 
+def test_force_import_download_radarr_and_sonarr() -> None:
+    app = create_app(_make_test_settings())
+    with TestClient(app) as client:
+        exact_radarr_dl_id = "F0100D1CB7B651660477B679CAF7173FE45A2E14"
+        radarr_queue = [
+            {
+                "id": 385,
+                "movieId": 44,
+                "title": "La Odisea (2026).mkv",
+                "downloadId": exact_radarr_dl_id,
+                "status": "completed",
+                "trackedDownloadStatus": "warning",
+                "trackedDownloadState": "importPending",
+                "statusMessages": [
+                    {
+                        "title": "La Odisea.mkv",
+                        "messages": [
+                            "Found matching movie via grab history, but release was matched to movie by ID. Manual Import required."
+                        ],
+                    }
+                ],
+                "quality": {"quality": {"id": 4, "name": "HDTV-1080p"}},
+                "languages": [{"id": 3, "name": "Spanish"}],
+                "movie": {"id": 44, "title": "The Odyssey", "year": 2026},
+                "size": 9949120712,
+                "sizeleft": 0,
+            }
+        ]
+        sonarr_queue = [
+            {
+                "id": 401,
+                "seriesId": 12,
+                "episodeId": 901,
+                "title": "Severance.S02E01.1080p.mkv",
+                "downloadId": "SONARR_EXACT_HASH_1",
+                "status": "completed",
+                "trackedDownloadStatus": "warning",
+                "trackedDownloadState": "importBlocked",
+                "statusMessages": [{"title": "Import", "messages": ["Manual Import required"]}],
+                "quality": {"quality": {"id": 3, "name": "WEBDL-1080p"}},
+                "languages": [{"id": 3, "name": "Spanish"}],
+                "series": {"id": 12, "title": "Severance"},
+                "episode": {"seasonNumber": 2, "episodeNumber": 1, "title": "Hello"},
+                "size": 2000000000,
+                "sizeleft": 0,
+            }
+        ]
+        app.state.radarr_client.get_queue = AsyncMock(return_value=radarr_queue)
+        app.state.sonarr_client.get_queue = AsyncMock(return_value=sonarr_queue)
+        app.state.qbit_client.get_torrents = AsyncMock(return_value=[])
+
+        dl_resp = client.get("/api/downloads")
+        assert dl_resp.status_code == 200
+        by_source = {item["source"]: item for item in dl_resp.json()["items"]}
+        assert by_source["radarr"]["can_force_import"] is True
+        assert by_source["sonarr"]["can_force_import"] is True
+
+        app.state.radarr_client.get_manual_import_files = AsyncMock(
+            return_value=[
+                {
+                    "path": "/downloads/The.Odyssey.2026/sample.mkv",
+                    "relativePath": "sample.mkv",
+                    "movie": None,
+                    "rejections": [{"reason": "Sample"}],
+                },
+                {
+                    "path": "/downloads/The.Odyssey.2026/La Odisea (2026).mkv",
+                    "relativePath": "La Odisea (2026).mkv",
+                    "folderName": "The.Odyssey.2026",
+                    "movie": None,
+                    "quality": {"quality": {"id": 4, "name": "HDTV-1080p"}},
+                    "languages": [{"id": 3, "name": "Spanish"}],
+                    "releaseGroup": "NOBS",
+                    "indexerFlags": 0,
+                    "rejections": [],
+                },
+            ]
+        )
+        app.state.radarr_client.trigger_manual_import = AsyncMock(return_value={"id": 777})
+
+        imp_radarr = client.post("/api/downloads/radarr/385/import")
+        assert imp_radarr.status_code == 200
+        body_r = imp_radarr.json()
+        assert body_r["success"] is True
+        assert body_r["imported_files"] == 1
+        assert body_r["command_id"] == 777
+
+        app.state.radarr_client.get_manual_import_files.assert_awaited_once_with(
+            download_id=exact_radarr_dl_id, filter_existing_files=True
+        )
+        app.state.radarr_client.trigger_manual_import.assert_awaited_once()
+        sent_files = app.state.radarr_client.trigger_manual_import.call_args.args[0]
+        assert len(sent_files) == 1
+        assert sent_files[0]["movieId"] == 44
+        assert sent_files[0]["downloadId"] == exact_radarr_dl_id
+        assert sent_files[0]["path"] == "/downloads/The.Odyssey.2026/La Odisea (2026).mkv"
+
+        # Sonarr fallback con episodeId de la cola si episodes del candidato viene vacío
+        app.state.sonarr_client.get_manual_import_files = AsyncMock(
+            return_value=[
+                {
+                    "path": "/downloads/Severance.S02E01.mkv",
+                    "series": None,
+                    "episodes": [],
+                    "releaseType": "singleEpisode",
+                }
+            ]
+        )
+        app.state.sonarr_client.trigger_manual_import = AsyncMock(return_value={"id": 778})
+
+        imp_sonarr = client.post("/api/downloads/sonarr/401/import")
+        assert imp_sonarr.status_code == 200
+        assert imp_sonarr.json()["command_id"] == 778
+        sent_sonarr_files = app.state.sonarr_client.trigger_manual_import.call_args.args[0]
+        assert sent_sonarr_files[0]["seriesId"] == 12
+        assert sent_sonarr_files[0]["episodeIds"] == [901]
+        assert sent_sonarr_files[0]["downloadId"] == "SONARR_EXACT_HASH_1"
+
+
+def test_force_import_media_from_detail() -> None:
+    app = create_app(_make_test_settings())
+    with TestClient(app) as client:
+        app.state.seerr_client.get_movie = AsyncMock(
+            return_value={
+                "id": 1368337,
+                "title": "The Odyssey",
+                "releaseDate": "2026-07-17",
+                "overview": "Sinopsis",
+                "mediaInfo": {"status": 3, "externalServiceId": 44, "requests": []},
+            }
+        )
+        app.state.radarr_client.get_movie_by_id = AsyncMock(
+            return_value={"id": 44, "tmdbId": 1368337, "title": "The Odyssey", "hasFile": False}
+        )
+        app.state.radarr_client.get_queue = AsyncMock(
+            return_value=[
+                {
+                    "id": 385,
+                    "movieId": 44,
+                    "downloadId": "HASH_ODYSSEY_UPPER",
+                    "status": "completed",
+                    "trackedDownloadStatus": "warning",
+                    "trackedDownloadState": "importPending",
+                    "statusMessages": [{"title": "Import", "messages": ["Manual Import required."]}],
+                    "quality": {"quality": {"id": 4, "name": "HDTV-1080p"}},
+                    "languages": [{"id": 3, "name": "Spanish"}],
+                    "size": 1000,
+                    "sizeleft": 0,
+                }
+            ]
+        )
+        app.state.qbit_client.get_torrents = AsyncMock(return_value=[])
+        app.state.radarr_client.get_manual_import_files = AsyncMock(
+            return_value=[
+                {
+                    "path": "/downloads/The.Odyssey.2026.mkv",
+                    "movie": {"id": 44},
+                    "quality": {"quality": {"id": 4, "name": "HDTV-1080p"}},
+                    "languages": [{"id": 3, "name": "Spanish"}],
+                }
+            ]
+        )
+        app.state.radarr_client.trigger_manual_import = AsyncMock(return_value={"id": 888})
+
+        detail_resp = client.get("/api/media/movie/1368337")
+        assert detail_resp.status_code == 200
+        diag = detail_resp.json()["diagnostic"]
+        assert diag["stage"] == "import_blocked"
+        assert diag["can_force_import"] is True
+
+        imp_resp = client.post("/api/media/movie/1368337/import")
+        assert imp_resp.status_code == 200
+        body = imp_resp.json()
+        assert body["success"] is True
+        assert body["service"] == "radarr"
+        assert body["imported_files"] == 1
+        assert body["command_id"] == 888
+        app.state.radarr_client.trigger_manual_import.assert_awaited_once()
+
+
+
 
 
 

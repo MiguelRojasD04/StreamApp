@@ -3,7 +3,7 @@
 import asyncio
 from datetime import datetime, timezone
 import logging
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -15,6 +15,7 @@ from app.schemas.media import (
     CancelRequestResponse,
     DeleteMediaResponse,
     DiagnosticStage,
+    ForceMediaImportResponse,
     MediaAvailability,
     MediaDetailResponse,
     MediaDiagnostic,
@@ -31,7 +32,11 @@ from app.schemas.media import (
     TriggerSearchResponse,
     UserRequestItem,
 )
-from app.services.downloads_service import extract_alerts, format_speed
+from app.services.downloads_service import (
+    execute_manual_import_for_records,
+    extract_alerts,
+    format_speed,
+)
 from app.services.qbit_cleaner import collect_hashes_from_records, purge_torrents_from_qbit
 
 TMDB_POSTER_BASE = "https://image.tmdb.org/t/p/w342"
@@ -361,6 +366,9 @@ class MediaService:
         avg_prog = (sum(progresses) / len(progresses)) if progresses else 0.0
 
         if has_error or has_warning:
+            can_force_import = any(
+                bool(str(rec.get("downloadId") or "").strip()) for rec in matching_queue
+            )
             return MediaDiagnostic(
                 stage="import_blocked",
                 headline=f"Atascada al importar en {arr_label}",
@@ -368,6 +376,7 @@ class MediaService:
                 active_queue_count=len(matching_queue),
                 queue_warnings=warnings,
                 can_trigger_search=False,
+                can_force_import=can_force_import,
             )
 
         if stalled_count == len(matching_queue) and total_speed == 0:
@@ -890,8 +899,13 @@ class MediaService:
             message=f"{kind_label} solicitada en {tier_label}{profile_suffix}.",
         )
 
-    async def trigger_arr_search(self, *, media_type: MediaType, tmdb_id: int) -> TriggerSearchResponse:
-        """Lanza una búsqueda manual inmediata en Radarr o Sonarr para un título faltante."""
+    async def _resolve_arr_target(
+        self,
+        *,
+        media_type: MediaType,
+        tmdb_id: int,
+    ) -> tuple[ArrClient, str, int]:
+        """Resuelve el cliente (*arr), nombre legible y su ID interno para una película o serie."""
         raw: dict[str, Any] = {}
         try:
             raw = (
@@ -936,6 +950,15 @@ class MediaService:
         if arr_id is None:
             raise ServiceNotFoundError(arr_label.lower(), f"No se encontró este título en {arr_label}.")
 
+        return (arr_client, arr_label, arr_id)
+
+    async def trigger_arr_search(self, *, media_type: MediaType, tmdb_id: int) -> TriggerSearchResponse:
+        """Lanza una búsqueda manual inmediata en Radarr o Sonarr para un título faltante."""
+        arr_client, _, arr_id = await self._resolve_arr_target(
+            media_type=media_type,
+            tmdb_id=tmdb_id,
+        )
+
         if media_type == "movie":
             await arr_client.trigger_movie_search(arr_id)
             return TriggerSearchResponse(
@@ -949,6 +972,44 @@ class MediaService:
             success=True,
             service="sonarr",
             message="Búsqueda de episodios faltantes lanzada en Sonarr.",
+        )
+
+    async def force_arr_import(
+        self,
+        *,
+        media_type: MediaType,
+        tmdb_id: int,
+    ) -> ForceMediaImportResponse:
+        """Fuerza la importación manual en Radarr/Sonarr desde la vista de detalle."""
+        arr_client, arr_label, arr_id = await self._resolve_arr_target(
+            media_type=media_type,
+            tmdb_id=tmdb_id,
+        )
+        source: Literal["radarr", "sonarr"] = "radarr" if media_type == "movie" else "sonarr"
+        id_key = "movieId" if media_type == "movie" else "seriesId"
+
+        queue = await arr_client.get_queue()
+        matching_records = [
+            rec
+            for rec in queue
+            if isinstance(rec, dict)
+            and rec.get(id_key) == arr_id
+            and str(rec.get("downloadId") or "").strip()
+        ]
+        if not matching_records:
+            raise ValueError(
+                f"No hay ninguna descarga atascada en la cola de {arr_label} para importar."
+            )
+
+        imported_count, cmd_id = await execute_manual_import_for_records(
+            arr_client, source, matching_records
+        )
+        return ForceMediaImportResponse(
+            success=True,
+            service=source,
+            imported_files=imported_count,
+            command_id=cmd_id,
+            message=f"Importación forzada enviada a {arr_label} ({imported_count} archivo(s)). En unos segundos aparecerá disponible.",
         )
 
     # =========================================================================

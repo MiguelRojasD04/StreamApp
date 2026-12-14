@@ -119,6 +119,7 @@ struct MediaDiagnostic: Codable, Sendable, Hashable {
     let activeQueueCount: Int
     let queueWarnings: [String]
     let canTriggerSearch: Bool
+    let canForceImport: Bool?
 
     enum CodingKeys: String, CodingKey {
         case stage
@@ -133,6 +134,7 @@ struct MediaDiagnostic: Codable, Sendable, Hashable {
         case activeQueueCount = "active_queue_count"
         case queueWarnings = "queue_warnings"
         case canTriggerSearch = "can_trigger_search"
+        case canForceImport = "can_force_import"
     }
 }
 
@@ -320,6 +322,22 @@ struct TriggerSearchResponse: Codable, Sendable {
     let success: Bool
     let service: String
     let message: String
+}
+
+struct ForceMediaImportResponse: Codable, Sendable {
+    let success: Bool
+    let service: String
+    let importedFiles: Int
+    let commandId: Int?
+    let message: String
+
+    enum CodingKeys: String, CodingKey {
+        case success
+        case service
+        case importedFiles = "imported_files"
+        case commandId = "command_id"
+        case message
+    }
 }
 
 enum RequestState: String, Codable, Sendable, Hashable {

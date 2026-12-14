@@ -41,6 +41,7 @@ class MediaDiagnostic(BaseModel):
     active_queue_count: int = 0
     queue_warnings: list[str] = Field(default_factory=list)
     can_trigger_search: bool = False
+    can_force_import: bool = False
 
 
 class MediaSearchItem(BaseModel):
@@ -149,6 +150,16 @@ class TriggerSearchResponse(BaseModel):
 
     success: bool = True
     service: str
+    message: str
+
+
+class ForceMediaImportResponse(BaseModel):
+    """Confirmación tras forzar la importación manual desde el detalle del título."""
+
+    success: bool = True
+    service: str
+    imported_files: int = 0
+    command_id: Optional[int] = None
     message: str
 
 

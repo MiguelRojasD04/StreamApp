@@ -70,6 +70,7 @@ struct DownloadItem: Codable, Identifiable, Hashable, Sendable {
     let alertLevel: String?
     let alertMessages: [String]
     let canBlocklist: Bool
+    let canForceImport: Bool?
     let episodeCount: Int
     let seriesId: Int?
     let seriesTitle: String?
@@ -79,6 +80,8 @@ struct DownloadItem: Codable, Identifiable, Hashable, Sendable {
 
     /// Identificador compuesto para evitar colisiones entre IDs de Radarr y Sonarr
     var id: String { "\(source.rawValue):\(itemId)" }
+
+    var isForceImportAvailable: Bool { canForceImport == true }
 
     /// Nombre de serie efectivo (con fallback por título para retrocompatibilidad)
     var resolvedSeriesTitle: String? {
@@ -144,6 +147,7 @@ struct DownloadItem: Codable, Identifiable, Hashable, Sendable {
         case alertLevel = "alert_level"
         case alertMessages = "alert_messages"
         case canBlocklist = "can_blocklist"
+        case canForceImport = "can_force_import"
         case episodeCount = "episode_count"
         case seriesId = "series_id"
         case seriesTitle = "series_title"
@@ -294,6 +298,7 @@ struct SeriesDownloadGroup: Identifiable, Hashable, Sendable {
             alertLevel: hasError ? "error" : (hasWarning ? "warning" : nil),
             alertMessages: [],
             canBlocklist: true,
+            canForceImport: nil,
             episodeCount: totalEpisodeCount,
             seriesId: items.first?.seriesId,
             seriesTitle: seriesTitle,
@@ -407,6 +412,24 @@ struct DeleteDownloadResponse: Codable, Sendable {
         case removeFromClient = "remove_from_client"
         case blocklist
         case deleteMedia = "delete_media"
+        case message
+    }
+}
+
+struct ForceImportResponse: Codable, Sendable {
+    let success: Bool
+    let source: DownloadSource
+    let id: String
+    let importedFiles: Int
+    let commandId: Int?
+    let message: String
+
+    enum CodingKeys: String, CodingKey {
+        case success
+        case source
+        case id
+        case importedFiles = "imported_files"
+        case commandId = "command_id"
         case message
     }
 }

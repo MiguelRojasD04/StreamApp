@@ -3,7 +3,9 @@ import SwiftUI
 struct DownloadCardView: View {
     let item: DownloadItem
     let isAlertExpanded: Bool
+    let isForceImporting: Bool
     let onToggleAlert: () -> Void
+    let onForceImportTap: () -> Void
     let onCancelTap: () -> Void
 
     private var accentColor: Color {
@@ -216,6 +218,40 @@ struct DownloadCardView: View {
                         .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
                 }
+            }
+
+            if item.isForceImportAvailable {
+                Button {
+                    Haptics.medium()
+                    onForceImportTap()
+                } label: {
+                    HStack(spacing: 7) {
+                        if isForceImporting {
+                            ProgressView().tint(.white).controlSize(.small)
+                            Text("Forzando importación en \(item.source.displayName)...")
+                        } else {
+                            Image(systemName: "square.and.arrow.down.on.square.fill")
+                            Text("Forzar importación")
+                        }
+                    }
+                    .font(.system(.caption, design: .rounded).weight(.bold))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background(
+                        LinearGradient(
+                            colors: [AppleTheme.green.opacity(0.90), AppleTheme.orange.opacity(0.85)],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        ),
+                        in: Capsule()
+                    )
+                    .overlay(
+                        Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.6)
+                    )
+                }
+                .buttonStyle(AppleScaleButtonStyle(pressedScale: 0.96))
+                .disabled(isForceImporting)
             }
         }
         .padding(15)

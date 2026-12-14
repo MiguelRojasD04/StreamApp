@@ -2,6 +2,12 @@
 
 Todos los cambios relevantes de **StreamApp** (App Nativa iOS SwiftUI + Backend BFF FastAPI) siguen [Versionado Semántico (SemVer)](https://semver.org/lang/es/).
 
+## [1.7.0] — 2026-12-14
+### Añadido
+- **Forzar importación manual en un toque (`Manual Import` de Radarr y Sonarr):**
+  - Nuevos endpoints en el BFF: `POST /api/downloads/{source}/{item_id}/import` y `POST /api/media/{media_type}/{media_id}/import`, que consultan `/api/v3/manualimport` conservando el `downloadId` exacto, descartan archivos *sample* y lanzan el comando `ManualImport` automático hacia tu biblioteca.
+  - Botón directo **«Forzar importación»** en las tarjetas y menú contextual de **Descargas** (incluyendo episodios individuales dentro de grupos de series) y dentro del bloque de diagnóstico de la ficha de detalle (`MediaDetailSheet`) cuando Radarr/Sonarr frena una descarga completada por nombre de archivo o coincidencia por ID (`Manual Import required`).
+
 ## [1.6.2] — 2026-12-13
 ### Corregido
 - **Conexión HTTP por Tailscale (`100.x.y.z`):** eliminada la clave `NSAllowsLocalNetworking` de `Info.plist` (en iOS, tener `NSAllowsLocalNetworking=true` junto a `NSAllowsArbitraryLoads=true` hace que iOS ignore `NSAllowsArbitraryLoads` y bloquee conexiones HTTP hacia IPs `100.64.0.0/10` de Tailscale con error de App Transport Security). Ahora funcionan tanto LAN (`192.168.x.x`) como Tailscale (`100.x.y.z`) por HTTP y HTTPS.

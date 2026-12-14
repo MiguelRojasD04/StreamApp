@@ -16,6 +16,7 @@ from app.schemas.downloads import (
     DownloadsResponse,
     DownloadsSummary,
     DownloadState,
+    ForceImportResponse,
     ServiceStatusNote,
 )
 from app.services.qbit_cleaner import collect_hashes_from_records, purge_torrents_from_qbit
@@ -286,6 +287,162 @@ def resolve_state(
     return ("unknown", "En proceso")
 
 
+def _can_force_import(
+    arr_item: Optional[dict[str, Any]],
+    state: DownloadState,
+    progress: float,
+    has_alert: bool,
+    download_hash: Optional[str],
+) -> bool:
+    """Indica si una descarga en Radarr/Sonarr puede desatascarse con ManualImport."""
+    if not download_hash or not arr_item:
+        return False
+    if not (has_alert or state in ("warning", "error", "importing")):
+        return False
+    tracked_state = str(arr_item.get("trackedDownloadState") or "").strip().lower()
+    arr_status = str(arr_item.get("status") or "").strip().lower()
+    return (
+        progress >= 99.0
+        or tracked_state in ("importpending", "importblocked", "importing")
+        or arr_status == "completed"
+    )
+
+
+def _is_sample_candidate(candidate: dict[str, Any]) -> bool:
+    """Detecta si Radarr/Sonarr marcó un archivo candidato como sample."""
+    for rej in candidate.get("rejections") or []:
+        if isinstance(rej, dict):
+            reason = str(rej.get("reason") or rej.get("message") or "").lower()
+        else:
+            reason = str(rej or "").lower()
+        if "sample" in reason:
+            return True
+    name = str(candidate.get("relativePath") or candidate.get("path") or "").lower()
+    return "/sample" in name or "\\sample" in name
+
+
+async def execute_manual_import_for_records(
+    client: ArrClient,
+    source: Literal["radarr", "sonarr"],
+    records: list[dict[str, Any]],
+) -> tuple[int, Optional[int]]:
+    """Prepara los archivos candidatos de /api/v3/manualimport y lanza ManualImport en *arr."""
+    by_download_id: dict[str, list[dict[str, Any]]] = {}
+    for rec in records:
+        if not isinstance(rec, dict):
+            continue
+        raw_dl_id = str(rec.get("downloadId") or "").strip()
+        if raw_dl_id:
+            by_download_id.setdefault(raw_dl_id, []).append(rec)
+
+    if not by_download_id:
+        raise ValueError(
+            "Esta descarga no tiene un identificador downloadId válido para importar manualmente."
+        )
+
+    import_files: list[dict[str, Any]] = []
+    for raw_dl_id, dl_records in by_download_id.items():
+        candidates = await client.get_manual_import_files(
+            download_id=raw_dl_id,
+            filter_existing_files=True,
+        )
+        if not candidates:
+            candidates = await client.get_manual_import_files(
+                download_id=raw_dl_id,
+                filter_existing_files=False,
+            )
+
+        if len(candidates) > 1:
+            non_sample = [c for c in candidates if not _is_sample_candidate(c)]
+            if non_sample:
+                candidates = non_sample
+
+        primary_rec = dl_records[0]
+        for cand in candidates:
+            file_path = str(cand.get("path") or "").strip()
+            if not file_path:
+                continue
+
+            entry: dict[str, Any] = {
+                "path": file_path,
+                "downloadId": raw_dl_id,
+                "indexerFlags": int(cand.get("indexerFlags") or 0),
+            }
+
+            quality = cand.get("quality") or primary_rec.get("quality")
+            if isinstance(quality, dict):
+                entry["quality"] = quality
+
+            languages = cand.get("languages")
+            if not isinstance(languages, list) or not languages:
+                languages = primary_rec.get("languages")
+            entry["languages"] = languages if isinstance(languages, list) else []
+
+            folder_name = str(cand.get("folderName") or "").strip()
+            if folder_name:
+                entry["folderName"] = folder_name
+            release_group = str(cand.get("releaseGroup") or "").strip()
+            if release_group:
+                entry["releaseGroup"] = release_group
+
+            if source == "radarr":
+                cand_movie = cand.get("movie") or {}
+                movie_id = cand_movie.get("id") if isinstance(cand_movie, dict) else None
+                if not isinstance(movie_id, int) or movie_id <= 0:
+                    movie_id = next(
+                        (
+                            int(r["movieId"])
+                            for r in dl_records
+                            if isinstance(r.get("movieId"), int) and r["movieId"] > 0
+                        ),
+                        None,
+                    )
+                if not isinstance(movie_id, int) or movie_id <= 0:
+                    continue
+                entry["movieId"] = movie_id
+            else:
+                cand_series = cand.get("series") or {}
+                series_id = cand_series.get("id") if isinstance(cand_series, dict) else None
+                if not isinstance(series_id, int) or series_id <= 0:
+                    series_id = next(
+                        (
+                            int(r["seriesId"])
+                            for r in dl_records
+                            if isinstance(r.get("seriesId"), int) and r["seriesId"] > 0
+                        ),
+                        None,
+                    )
+
+                episode_ids = [
+                    int(ep["id"])
+                    for ep in (cand.get("episodes") or [])
+                    if isinstance(ep, dict) and isinstance(ep.get("id"), int) and ep["id"] > 0
+                ]
+                if not episode_ids:
+                    episode_ids = [
+                        int(r["episodeId"])
+                        for r in dl_records
+                        if isinstance(r.get("episodeId"), int) and r["episodeId"] > 0
+                    ]
+                if not isinstance(series_id, int) or series_id <= 0 or not episode_ids:
+                    continue
+                entry["seriesId"] = series_id
+                entry["episodeIds"] = episode_ids
+                if cand.get("releaseType"):
+                    entry["releaseType"] = cand["releaseType"]
+
+            import_files.append(entry)
+
+    if not import_files:
+        raise ValueError(
+            "No se encontraron archivos listos para importar en el servidor. Comprueba la cola en Radarr/Sonarr."
+        )
+
+    cmd = await client.trigger_manual_import(import_files, import_mode="auto")
+    cmd_id = cmd.get("id") if isinstance(cmd, dict) and isinstance(cmd.get("id"), int) else None
+    return (len(import_files), cmd_id)
+
+
 class DownloadsService:
     """Cruza Radarr, Sonarr y qBittorrent en paralelo y gestiona cancelaciones."""
 
@@ -453,6 +610,7 @@ class DownloadsService:
             alert_level=alert_level,
             alert_messages=alert_messages,
             can_blocklist=True,
+            can_force_import=_can_force_import(record, state, progress, has_alert, download_hash),
             episode_count=1,
         )
 
@@ -586,6 +744,7 @@ class DownloadsService:
                     alert_level=alert_level,
                     alert_messages=alert_messages,
                     can_blocklist=True,
+                    can_force_import=_can_force_import(primary, state, progress, has_alert, dl_hash),
                     episode_count=max(1, len(ep_coords) or len(group_records)),
                     series_id=series_id,
                     series_title=series_title or None,
@@ -912,4 +1071,56 @@ class DownloadsService:
             blocklist=False,
             delete_media=False,
             message=f"Torrent eliminado de qBittorrent{suffix}.",
+        )
+
+    async def force_import(
+        self,
+        *,
+        source: DownloadSource,
+        item_id: str,
+    ) -> ForceImportResponse:
+        """Fuerza la importación manual de una descarga atascada en Radarr o Sonarr."""
+        if source not in ("radarr", "sonarr"):
+            raise ValueError(
+                "Solo se puede forzar la importación de descargas gestionadas por Radarr o Sonarr."
+            )
+
+        cleaned_id = item_id.strip()
+        if not cleaned_id:
+            raise ValueError("El identificador de la descarga no puede estar vacío.")
+
+        try:
+            queue_ids = [int(part.strip()) for part in cleaned_id.split(",") if part.strip()]
+        except ValueError as exc:
+            raise ValueError(
+                f"El identificador '{cleaned_id}' no es un ID de cola numérico válido para {source}."
+            ) from exc
+
+        if not queue_ids:
+            raise ValueError("No se especificó ningún ID de cola válido.")
+
+        client = self.radarr if source == "radarr" else self.sonarr
+        current_queue = await client.get_queue()
+        target_set = set(queue_ids)
+        matching_records = [
+            rec
+            for rec in current_queue
+            if isinstance(rec, dict) and rec.get("id") in target_set
+        ]
+        if not matching_records:
+            raise ServiceNotFoundError(
+                source,
+                f"No se encontró la descarga en la cola activa de {source.capitalize()}.",
+            )
+
+        imported_count, cmd_id = await execute_manual_import_for_records(
+            client, source, matching_records
+        )
+        return ForceImportResponse(
+            success=True,
+            source=source,
+            id=cleaned_id,
+            imported_files=imported_count,
+            command_id=cmd_id,
+            message=f"Importación forzada enviada a {source.capitalize()} ({imported_count} archivo(s)). En unos segundos aparecerá disponible.",
         )

@@ -76,8 +76,19 @@ struct DownloadsView: View {
                                     group: group,
                                     isExpanded: downloadsVM.expandedSeriesGroupIDs.contains(group.id),
                                     expandedAlertIDs: downloadsVM.expandedAlertIDs,
+                                    importingItemIDs: downloadsVM.importingItemIDs,
                                     onToggleExpand: { downloadsVM.toggleSeriesGroup(for: group.id) },
                                     onToggleAlert: { id in downloadsVM.toggleAlert(for: id) },
+                                    onForceImportEpisode: { ep in
+                                        Task {
+                                            await downloadsVM.forceImport(
+                                                item: ep,
+                                                client: settings.makeAPIClient(),
+                                                includeSeeding: settings.includeSeeding,
+                                                toast: toast
+                                            )
+                                        }
+                                    },
                                     onCancelEpisode: { ep in downloadsVM.pendingDeleteItem = ep },
                                     onCancelAll: { downloadsVM.pendingDeleteItem = group.asGroupDeleteItem }
                                 )
@@ -97,7 +108,18 @@ struct DownloadsView: View {
                                 DownloadCardView(
                                     item: item,
                                     isAlertExpanded: downloadsVM.expandedAlertIDs.contains(item.id),
+                                    isForceImporting: downloadsVM.importingItemIDs.contains(item.id),
                                     onToggleAlert: { downloadsVM.toggleAlert(for: item.id) },
+                                    onForceImportTap: {
+                                        Task {
+                                            await downloadsVM.forceImport(
+                                                item: item,
+                                                client: settings.makeAPIClient(),
+                                                includeSeeding: settings.includeSeeding,
+                                                toast: toast
+                                            )
+                                        }
+                                    },
                                     onCancelTap: { downloadsVM.pendingDeleteItem = item }
                                 )
                                 .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
@@ -112,6 +134,21 @@ struct DownloadsView: View {
                                     }
                                 }
                                 .contextMenu {
+                                    if item.isForceImportAvailable {
+                                        Button {
+                                            Haptics.medium()
+                                            Task {
+                                                await downloadsVM.forceImport(
+                                                    item: item,
+                                                    client: settings.makeAPIClient(),
+                                                    includeSeeding: settings.includeSeeding,
+                                                    toast: toast
+                                                )
+                                            }
+                                        } label: {
+                                            Label("Forzar importación", systemImage: "square.and.arrow.down.on.square.fill")
+                                        }
+                                    }
                                     if let release = item.releaseName ?? item.subtitle {
                                         Button {
                                             #if canImport(UIKit)

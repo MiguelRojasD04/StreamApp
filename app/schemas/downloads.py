@@ -44,6 +44,7 @@ class DownloadItem(BaseModel):
     alert_level: Optional[Literal["warning", "error"]] = None
     alert_messages: list[str] = Field(default_factory=list)
     can_blocklist: bool = False
+    can_force_import: bool = False
     episode_count: int = 1
     series_id: Optional[int] = None
     series_title: Optional[str] = None
@@ -90,4 +91,15 @@ class DeleteDownloadResponse(BaseModel):
     blocklist: bool = False
     delete_media: bool = False
     removed_torrents: int = 0
+    message: str
+
+
+class ForceImportResponse(BaseModel):
+    """Resultado tras forzar la importación manual de una descarga en Radarr o Sonarr."""
+
+    success: bool = True
+    source: DownloadSource
+    id: str
+    imported_files: int = 0
+    command_id: Optional[int] = None
     message: str

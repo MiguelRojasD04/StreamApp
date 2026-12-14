@@ -15,6 +15,7 @@ struct MediaDetailSheet: View {
     @State private var isSubmitting: Bool = false
     @State private var isDeletingMedia: Bool = false
     @State private var isSearchingArr: Bool = false
+    @State private var isForcingImport: Bool = false
     @State private var showDeleteConfirmation: Bool = false
     @State private var errorMessage: String?
     @State private var actionErrorMessage: String?
@@ -617,6 +618,38 @@ struct MediaDetailSheet: View {
                 .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
 
+            // Botón de acción directa para forzar importación cuando está atascada al 100 %
+            if diag.canForceImport == true {
+                Button {
+                    Haptics.medium()
+                    Task { await forceManualImport(detail) }
+                } label: {
+                    HStack(spacing: 6) {
+                        if isForcingImport {
+                            ProgressView().tint(.white).controlSize(.small)
+                            Text("Forzando importación en \(arrName)...")
+                        } else {
+                            Image(systemName: "square.and.arrow.down.on.square.fill")
+                            Text("Forzar importación en \(arrName)")
+                        }
+                    }
+                    .font(.system(.caption, design: .rounded).weight(.bold))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background(
+                        LinearGradient(
+                            colors: [AppleTheme.green.opacity(0.90), AppleTheme.orange.opacity(0.85)],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        ),
+                        in: Capsule()
+                    )
+                }
+                .buttonStyle(AppleScaleButtonStyle(pressedScale: 0.96))
+                .disabled(isForcingImport || isSearchingArr || isDeletingMedia)
+            }
+
             // Botón de acción directa para relanzar la búsqueda en Radarr/Sonarr
             if diag.canTriggerSearch {
                 Button {
@@ -639,7 +672,7 @@ struct MediaDetailSheet: View {
                     .background(tint.opacity(0.85), in: Capsule())
                 }
                 .buttonStyle(AppleScaleButtonStyle(pressedScale: 0.96))
-                .disabled(isSearchingArr || isDeletingMedia)
+                .disabled(isSearchingArr || isForcingImport || isDeletingMedia)
             }
         }
         .padding(14)
@@ -911,6 +944,26 @@ struct MediaDetailSheet: View {
             onRequested()
         } catch {
             toast.show(error.localizedDescription, style: .error)
+        }
+    }
+
+    private func forceManualImport(_ detail: MediaDetailResponse) async {
+        guard let client = settings.makeAPIClient() else {
+            toast.show(APIError.invalidServerURL.localizedDescription, style: .error)
+            return
+        }
+
+        isForcingImport = true
+        defer { isForcingImport = false }
+
+        do {
+            let response = try await client.forceImportMedia(type: detail.mediaType, id: detail.mediaId)
+            toast.show(response.message, style: .success, duration: .seconds(4))
+            onRequested()
+            try? await Task.sleep(for: .seconds(1))
+            await loadDetail()
+        } catch {
+            toast.show(error.localizedDescription, style: .error, duration: .seconds(5))
         }
     }
 

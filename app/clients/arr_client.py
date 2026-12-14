@@ -226,6 +226,41 @@ class ArrClient:
         )
         return data if isinstance(data, dict) else {}
 
+    async def get_manual_import_files(
+        self,
+        *,
+        download_id: str,
+        filter_existing_files: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Obtiene los archivos candidatos de un downloadId listos para importación manual."""
+        data = await self._request(
+            "GET",
+            "/api/v3/manualimport",
+            params={
+                "downloadId": download_id,
+                "filterExistingFiles": "true" if filter_existing_files else "false",
+            },
+        )
+        return [item for item in data if isinstance(item, dict)] if isinstance(data, list) else []
+
+    async def trigger_manual_import(
+        self,
+        files: list[dict[str, Any]],
+        *,
+        import_mode: str = "auto",
+    ) -> dict[str, Any]:
+        """Ejecuta el comando ManualImport en Radarr/Sonarr para mover e importar los archivos."""
+        data = await self._request(
+            "POST",
+            "/api/v3/command",
+            json={
+                "name": "ManualImport",
+                "files": files,
+                "importMode": import_mode,
+            },
+        )
+        return data if isinstance(data, dict) else {}
+
     async def delete_movie(
         self,
         movie_id: int,

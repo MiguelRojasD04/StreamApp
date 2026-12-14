@@ -4,8 +4,10 @@ struct SeriesDownloadGroupCardView: View {
     let group: SeriesDownloadGroup
     let isExpanded: Bool
     let expandedAlertIDs: Set<String>
+    let importingItemIDs: Set<String>
     let onToggleExpand: () -> Void
     let onToggleAlert: (String) -> Void
+    let onForceImportEpisode: (DownloadItem) -> Void
     let onCancelEpisode: (DownloadItem) -> Void
     let onCancelAll: () -> Void
 
@@ -237,6 +239,7 @@ struct SeriesDownloadGroupCardView: View {
             }
         }()
         let isAlertExpanded = expandedAlertIDs.contains(ep.id)
+        let isEpisodeImporting = importingItemIDs.contains(ep.id)
 
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 8) {
@@ -274,6 +277,29 @@ struct SeriesDownloadGroupCardView: View {
                 }
 
                 Spacer(minLength: 4)
+
+                if ep.isForceImportAvailable {
+                    Button {
+                        Haptics.medium()
+                        onForceImportEpisode(ep)
+                    } label: {
+                        if isEpisodeImporting {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(AppleTheme.green)
+                                .frame(width: 28, height: 28)
+                                .background(AppleTheme.green.opacity(0.16), in: Circle())
+                        } else {
+                            Image(systemName: "square.and.arrow.down.on.square.fill")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(AppleTheme.green)
+                                .frame(width: 28, height: 28)
+                                .background(AppleTheme.green.opacity(0.16), in: Circle())
+                        }
+                    }
+                    .buttonStyle(AppleScaleButtonStyle(pressedScale: 0.90))
+                    .disabled(isEpisodeImporting)
+                }
 
                 if ep.hasAlert {
                     Button {
@@ -318,12 +344,37 @@ struct SeriesDownloadGroupCardView: View {
             .frame(height: 4)
 
             if ep.hasAlert && isAlertExpanded {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 6) {
                     ForEach(ep.alertMessages, id: \.self) { msg in
                         Text("• \(msg)")
                             .font(.caption2)
                             .foregroundStyle(ep.alertLevel == "error" ? AppleTheme.red : AppleTheme.orange)
                             .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    if ep.isForceImportAvailable {
+                        Button {
+                            Haptics.medium()
+                            onForceImportEpisode(ep)
+                        } label: {
+                            HStack(spacing: 6) {
+                                if isEpisodeImporting {
+                                    ProgressView().tint(.white).controlSize(.mini)
+                                    Text("Importando...")
+                                } else {
+                                    Image(systemName: "square.and.arrow.down.on.square.fill")
+                                    Text("Forzar importación")
+                                }
+                            }
+                            .font(.system(size: 11, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 7)
+                            .background(AppleTheme.green.opacity(0.85), in: Capsule())
+                        }
+                        .buttonStyle(AppleScaleButtonStyle(pressedScale: 0.96))
+                        .disabled(isEpisodeImporting)
+                        .padding(.top, 2)
                     }
                 }
                 .padding(8)

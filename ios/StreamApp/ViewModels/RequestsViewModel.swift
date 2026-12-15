@@ -73,4 +73,29 @@ final class RequestsViewModel: ObservableObject {
             toast.show(error.localizedDescription, style: .error)
         }
     }
+
+    func deleteMediaCompletely(
+        item: UserRequestItem,
+        client: APIClient?,
+        toast: ToastManager
+    ) async -> Bool {
+        guard let client else {
+            toast.show(APIError.invalidServerURL.localizedDescription, style: .error)
+            return false
+        }
+
+        do {
+            let response = try await client.deleteMedia(
+                type: item.mediaType,
+                id: item.mediaId,
+                deleteFiles: true
+            )
+            toast.show(response.message, style: .success, duration: .seconds(4))
+            await refresh(client: client, showLoader: false)
+            return true
+        } catch {
+            toast.show(error.localizedDescription, style: .error, duration: .seconds(5))
+            return false
+        }
+    }
 }

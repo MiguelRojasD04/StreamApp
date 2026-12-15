@@ -7,6 +7,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from app.clients.arr_client import ArrClient
 from app.clients.base import ServiceUnavailableError
 from app.clients.qbittorrent_client import QBittorrentClient
 from app.config import Settings
@@ -295,8 +296,12 @@ def test_downloads_aggregation_matching_and_resilience() -> None:
 def test_delete_downloads_endpoints() -> None:
     app = create_app(_make_test_settings())
     with TestClient(app) as client:
+        app.state.radarr_client.get_queue = AsyncMock(return_value=[])
+        app.state.sonarr_client.get_queue = AsyncMock(return_value=[])
+        app.state.qbit_client.get_torrents = AsyncMock(return_value=[])
         app.state.radarr_client.delete_queue_items = AsyncMock(return_value=None)
         app.state.sonarr_client.delete_queue_items = AsyncMock(return_value=None)
+        app.state.qbit_client.stop_torrents = AsyncMock(return_value=None)
         app.state.qbit_client.delete_torrents = AsyncMock(return_value=None)
 
         r1 = client.delete(
@@ -322,6 +327,7 @@ def test_delete_downloads_endpoints() -> None:
             params={"removeFromClient": "true"},
         )
         assert r3.status_code == 200
+        app.state.qbit_client.stop_torrents.assert_awaited_once_with("orphanhash001")
         app.state.qbit_client.delete_torrents.assert_awaited_once_with(
             "orphanhash001", delete_files=True
         )
@@ -414,13 +420,17 @@ def test_delete_media_completely_tv_and_movie() -> None:
         app.state.sonarr_client.delete_queue_items = AsyncMock(return_value=None)
         app.state.sonarr_client.delete_series = AsyncMock(return_value=None)
         app.state.qbit_client.get_torrents = AsyncMock(
-            return_value=[
-                {"hash": "seedinghash999999999999", "name": "Severance.S01.1080p", "category": "sonarr"},
-                {"hash": "activehash123456789012", "name": "Severance.S02E01.1080p", "category": "sonarr"},
-                {"hash": "manualorphan0000000001", "name": "Severance.S02E02.1080p.WEB-DL", "category": "sonarr"},
-                {"hash": "unrelated0000000000002", "name": "Other.Show.S01E01.1080p", "category": "sonarr"},
+            side_effect=[
+                [
+                    {"hash": "seedinghash999999999999", "name": "Severance.S01.1080p", "category": "sonarr"},
+                    {"hash": "activehash123456789012", "name": "Severance.S02E01.1080p", "category": "sonarr"},
+                    {"hash": "manualorphan0000000001", "name": "Severance.S02E02.1080p.WEB-DL", "category": "sonarr"},
+                    {"hash": "unrelated0000000000002", "name": "Other.Show.S01E01.1080p", "category": "sonarr"},
+                ],
+                [],
             ]
         )
+        app.state.qbit_client.stop_torrents = AsyncMock(return_value=None)
         app.state.qbit_client.delete_torrents = AsyncMock(return_value=None)
         app.state.seerr_client.delete_request = AsyncMock(return_value=None)
         app.state.seerr_client.delete_media = AsyncMock(return_value=None)
@@ -486,12 +496,16 @@ def test_delete_download_with_delete_media_true() -> None:
         app.state.sonarr_client.delete_queue_items = AsyncMock(return_value=None)
         app.state.sonarr_client.delete_series = AsyncMock(return_value=None)
         app.state.qbit_client.get_torrents = AsyncMock(
-            return_value=[
-                {"hash": "packhash111111111111", "name": "Severance.S02E01", "category": "sonarr"},
-                {"hash": "packhash222222222222", "name": "Severance.S02E02", "category": "sonarr"},
-                {"hash": "oldseedhash3333333333", "name": "Severance.S01.Pack", "category": "sonarr"},
+            side_effect=[
+                [
+                    {"hash": "packhash111111111111", "name": "Severance.S02E01", "category": "sonarr"},
+                    {"hash": "packhash222222222222", "name": "Severance.S02E02", "category": "sonarr"},
+                    {"hash": "oldseedhash3333333333", "name": "Severance.S01.Pack", "category": "sonarr"},
+                ],
+                [],
             ]
         )
+        app.state.qbit_client.stop_torrents = AsyncMock(return_value=None)
         app.state.qbit_client.delete_torrents = AsyncMock(return_value=None)
         app.state.seerr_client.get_tv = AsyncMock(
             return_value={"id": 95396, "mediaInfo": {"id": 55, "requests": []}}
@@ -970,6 +984,144 @@ def test_force_import_media_from_detail() -> None:
         assert body["imported_files"] == 1
         assert body["command_id"] == 888
         app.state.radarr_client.trigger_manual_import.assert_awaited_once()
+
+
+def test_delete_order_purges_qbit_before_arr_queue_and_sends_delete_files_true() -> None:
+    # 1. Verificar orden de ejecución en borrado total: qBittorrent (stop + deleteFiles=true) ANTES que Sonarr
+    app = create_app(_make_test_settings())
+    call_order: list[str] = []
+
+    with TestClient(app) as client:
+        app.state.seerr_client.get_tv = AsyncMock(
+            return_value={
+                "id": 96677,
+                "name": "Lupin",
+                "originalName": "Lupin",
+                "externalIds": {"tvdbId": 374129},
+                "mediaInfo": {"id": 60, "externalServiceId": 25, "requests": [{"id": 99}]},
+            }
+        )
+        app.state.sonarr_client.get_series_by_id = AsyncMock(
+            return_value={"id": 25, "title": "Lupin", "year": 2021}
+        )
+        app.state.sonarr_client.get_series_history = AsyncMock(
+            return_value=[{"downloadId": "LUPINHASH000000000001"}]
+        )
+        app.state.sonarr_client.get_queue = AsyncMock(
+            return_value=[
+                {
+                    "id": 510,
+                    "seriesId": 25,
+                    "title": "Lupin.2021.S04.1080p.WEB-DL",
+                    "downloadId": "LUPINHASH000000000001",
+                }
+            ]
+        )
+
+        torrents_calls = 0
+
+        async def _qbit_list() -> list[dict]:
+            nonlocal torrents_calls
+            torrents_calls += 1
+            if torrents_calls == 1:
+                return [
+                    {
+                        "hash": "lupinhash000000000001",
+                        "name": "Lupin.2021.S04.1080p.WEB-DL",
+                        "category": "sonarr",
+                    }
+                ]
+            return []
+
+        async def _qbit_stop(hashes: str) -> None:
+            call_order.append(f"qbit.stop:{hashes}")
+
+        async def _qbit_delete(hashes: str, *, delete_files: bool = True) -> None:
+            call_order.append(f"qbit.delete:{hashes}:delete_files={delete_files}")
+
+        async def _sonarr_del_queue(q_ids: list[int], *, remove_from_client: bool = True, blocklist: bool = False) -> None:
+            call_order.append(f"sonarr.delete_queue:{q_ids}")
+
+        async def _sonarr_del_series(series_id: int, *, delete_files: bool = True, add_import_list_exclusion: bool = False) -> None:
+            call_order.append(f"sonarr.delete_series:{series_id}:delete_files={delete_files}")
+
+        app.state.qbit_client.get_torrents = AsyncMock(side_effect=_qbit_list)
+        app.state.qbit_client.stop_torrents = AsyncMock(side_effect=_qbit_stop)
+        app.state.qbit_client.delete_torrents = AsyncMock(side_effect=_qbit_delete)
+        app.state.sonarr_client.delete_queue_items = AsyncMock(side_effect=_sonarr_del_queue)
+        app.state.sonarr_client.delete_series = AsyncMock(side_effect=_sonarr_del_series)
+        app.state.seerr_client.delete_request = AsyncMock(return_value=None)
+        app.state.seerr_client.delete_media = AsyncMock(return_value=None)
+
+        resp = client.delete("/api/media/tv/96677", params={"deleteFiles": "true"})
+        assert resp.status_code == 200
+        assert resp.json()["removed_torrents"] == 1
+        assert call_order == [
+            "qbit.stop:lupinhash000000000001",
+            "qbit.delete:lupinhash000000000001:delete_files=True",
+            "sonarr.delete_queue:[510]",
+            "sonarr.delete_series:25:delete_files=True",
+        ]
+
+    # 2. Verificar a nivel HTTP real que qBittorrent recibe Origin/Referer + deleteFiles=true y Sonarr/Radarr deleteFiles=true
+    qbit_requests: list[tuple[str, str, str, str]] = []
+
+    def qbit_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v2/auth/login":
+            return httpx.Response(200, text="Ok.")
+        if request.url.path == "/api/v2/torrents/stop":
+            qbit_requests.append((request.url.path, request.content.decode(), request.headers.get("origin", ""), request.headers.get("referer", "")))
+            return httpx.Response(404)  # fuerza fallback a /pause para qBit 4.x
+        if request.url.path in ("/api/v2/torrents/pause", "/api/v2/torrents/delete"):
+            qbit_requests.append((request.url.path, request.content.decode(), request.headers.get("origin", ""), request.headers.get("referer", "")))
+            return httpx.Response(200, text="")
+        return httpx.Response(404)
+
+    arr_requests: list[tuple[str, str]] = []
+
+    def arr_handler(request: httpx.Request) -> httpx.Response:
+        arr_requests.append((str(request.url.path), str(request.url.query)))
+        return httpx.Response(200, json={})
+
+    async def verify_http_wire() -> None:
+        qbit = QBittorrentClient(base_url="http://qbittorrent:8080", username="admin", password="secret")
+        await qbit.aclose()
+        qbit._client = httpx.AsyncClient(base_url="http://qbittorrent:8080", transport=httpx.MockTransport(qbit_handler))
+
+        sonarr = ArrClient(service_name="sonarr", base_url="http://sonarr:8989", api_key="k")
+        await sonarr.aclose()
+        sonarr._client = httpx.AsyncClient(base_url="http://sonarr:8989", transport=httpx.MockTransport(arr_handler))
+
+        radarr = ArrClient(service_name="radarr", base_url="http://radarr:7878", api_key="k")
+        await radarr.aclose()
+        radarr._client = httpx.AsyncClient(base_url="http://radarr:7878", transport=httpx.MockTransport(arr_handler))
+
+        try:
+            await qbit.stop_torrents("lupinhash123")
+            await qbit.delete_torrents("lupinhash123", delete_files=True)
+            await sonarr.delete_series(25, delete_files=True)
+            await radarr.delete_movie(44, delete_files=True)
+        finally:
+            await qbit.aclose()
+            await sonarr.aclose()
+            await radarr.aclose()
+
+    asyncio.run(verify_http_wire())
+    assert [r[0] for r in qbit_requests] == [
+        "/api/v2/torrents/stop",
+        "/api/v2/torrents/pause",
+        "/api/v2/torrents/delete",
+    ]
+    _, del_body, origin_hdr, referer_hdr = qbit_requests[-1]
+    assert "hashes=lupinhash123" in del_body
+    assert "deleteFiles=true" in del_body
+    assert origin_hdr == "http://qbittorrent:8080"
+    assert referer_hdr == "http://qbittorrent:8080"
+    assert arr_requests[0][0] == "/api/v3/series/25"
+    assert "deleteFiles=true" in arr_requests[0][1]
+    assert arr_requests[1][0] == "/api/v3/movie/44"
+    assert "deleteFiles=true" in arr_requests[1][1]
+
 
 
 

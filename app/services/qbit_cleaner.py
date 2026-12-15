@@ -1,11 +1,15 @@
 """Utilidades compartidas para localizar y eliminar por completo torrents en qBittorrent."""
 
+import asyncio
+import logging
 import re
 import unicodedata
 from typing import Any, Literal, Optional
 
 from app.clients.base import ServiceClientError
 from app.clients.qbittorrent_client import QBittorrentClient
+
+logger = logging.getLogger(__name__)
 
 TV_MARKER_RE = re.compile(
     r"(?<![a-z0-9])(s\d{1,2}(?:e\d{1,3})?|season[ ._-]?\d{1,2}|temporada[ ._-]?\d{1,2}|complete|pack)(?![a-z0-9])",
@@ -52,8 +56,12 @@ def _matches_torrent_name(
         if not norm_title:
             continue
         words = norm_title.split()
-        # Evitar falsos positivos con títulos ultracortos de 1 sola palabra (< 5 caracteres)
+        # Evitar falsos positivos con títulos ultracortos (< 3 chars), y para 3–4 chars exigir prefijo en series TV
+        if len(words) == 1 and len(norm_title) < 3:
+            continue
         if len(words) == 1 and len(norm_title) < 5:
+            if media_type == "tv" and norm_name.startswith(f"{norm_title} ") and TV_MARKER_RE.search(torrent_name):
+                return True
             continue
 
         if f" {norm_title} " not in padded_name:
@@ -91,6 +99,7 @@ async def purge_torrents_from_qbit(
     media_type: Literal["movie", "tv"],
     titles: list[str],
     year: Optional[str] = None,
+    exact_names: Optional[list[str]] = None,
     delete_files: bool = True,
 ) -> int:
     """Elimina de qBittorrent todos los torrents activos o en seeding asociados al título."""
@@ -98,17 +107,33 @@ async def purge_torrents_from_qbit(
         return 0
 
     normalized_hashes = {h.strip().lower() for h in known_hashes if h and h.strip()}
+    exact_raw = {n.strip().lower() for n in (exact_names or []) if n and n.strip()}
+    exact_norm = {_normalize_text(n) for n in (exact_names or []) if n and _normalize_text(n)}
     matched_primary_hashes: set[str] = set()
+    seen_candidate_hashes: set[str] = set()
 
     try:
         torrents = await qbit.get_torrents()
-    except ServiceClientError:
-        # Si falla el listado pero tenemos hashes conocidos, intentar borrado directo
+    except ServiceClientError as exc:
+        logger.warning("No se pudo listar qBittorrent antes de borrar (%s)", exc.message)
+        # Si falla el listado pero tenemos hashes conocidos, intentar parada + borrado directo
         if normalized_hashes:
+            joined = "|".join(sorted(normalized_hashes))
+            if delete_files:
+                try:
+                    await qbit.stop_torrents(joined)
+                except ServiceClientError as stop_exc:
+                    logger.debug("No se pudo detener torrents antes de borrar: %s", stop_exc.message)
             try:
-                await qbit.delete_torrents("|".join(sorted(normalized_hashes)), delete_files=delete_files)
+                logger.info(
+                    "Borrando %d hash(es) directo en qBittorrent (deleteFiles=%s)",
+                    len(normalized_hashes),
+                    delete_files,
+                )
+                await qbit.delete_torrents(joined, delete_files=delete_files)
                 return len(normalized_hashes)
-            except ServiceClientError:
+            except ServiceClientError as del_exc:
+                logger.warning("Error borrando hashes directos en qBittorrent: %s", del_exc.message)
                 return 0
         return 0
 
@@ -124,15 +149,24 @@ async def purge_torrents_from_qbit(
             for k in ("hash", "infohash_v1", "infohash_v2")
             if torrent.get(k)
         }
+        seen_candidate_hashes.update(candidate_hashes)
 
         # 1. Coincidencia exacta por hash (cola + historial completo de Radarr/Sonarr)
         if candidate_hashes & normalized_hashes:
             matched_primary_hashes.add(primary_hash)
             continue
 
-        # 2. Respaldo estricto por categoría + título + año/marcador SxxExx (torrents manuales/huérfanos)
+        # 2. Coincidencia exacta por nombre de torrent/release (cancelación directa en Descargas)
         category = str(torrent.get("category") or "")
         torrent_name = str(torrent.get("name") or "")
+        if _category_compatible(category, media_type) and (
+            (torrent_name.strip().lower() in exact_raw)
+            or (_normalize_text(torrent_name) in exact_norm)
+        ):
+            matched_primary_hashes.add(primary_hash)
+            continue
+
+        # 3. Respaldo estricto por categoría + título + año/marcador SxxExx (torrents manuales/huérfanos)
         if _category_compatible(category, media_type) and _matches_torrent_name(
             torrent_name,
             media_type=media_type,
@@ -141,16 +175,52 @@ async def purge_torrents_from_qbit(
         ):
             matched_primary_hashes.add(primary_hash)
 
-    # Añadir hashes conocidos que no aparecieron en torrents/info (por si qBit usa otro infohash)
-    hashes_to_delete = sorted(matched_primary_hashes)
-    if not hashes_to_delete and normalized_hashes:
-        hashes_to_delete = sorted(normalized_hashes)
+    # Conservar primary_hashes coincidentes + cualquier hash conocido que no apareciera en candidate_hashes
+    unmatched_known = normalized_hashes - seen_candidate_hashes
+    hashes_to_delete = sorted(matched_primary_hashes | unmatched_known)
 
     if not hashes_to_delete:
         return 0
 
+    joined = "|".join(hashes_to_delete)
+    if delete_files:
+        try:
+            await qbit.stop_torrents(joined)
+        except ServiceClientError as exc:
+            logger.debug("No se pudo detener torrents previos al borrado: %s", exc.message)
+
     try:
-        await qbit.delete_torrents("|".join(hashes_to_delete), delete_files=delete_files)
-        return len(matched_primary_hashes) if matched_primary_hashes else len(hashes_to_delete)
-    except ServiceClientError:
+        logger.info(
+            "Purgando %d torrent(s) en qBittorrent (%s, deleteFiles=%s)",
+            len(hashes_to_delete),
+            joined,
+            delete_files,
+        )
+        await qbit.delete_torrents(joined, delete_files=delete_files)
+    except ServiceClientError as exc:
+        logger.warning("Fallo al borrar torrents en qBittorrent (%s): %s", joined, exc.message)
         return 0
+
+    # Verificar que los torrents realmente desaparecieron; reintentar una vez si alguno persiste
+    if matched_primary_hashes:
+        try:
+            remaining_list = await qbit.get_torrents()
+            remaining_hashes = {
+                str(t.get("hash") or "").strip().lower()
+                for t in remaining_list
+                if isinstance(t, dict) and t.get("hash")
+            }
+            still_present = sorted(matched_primary_hashes & remaining_hashes)
+            if still_present:
+                await asyncio.sleep(0.15)
+                retry_joined = "|".join(still_present)
+                logger.warning(
+                    "Torrent(s) aún presentes en qBittorrent tras borrar (%s); reintentando con deleteFiles=%s",
+                    retry_joined,
+                    delete_files,
+                )
+                await qbit.delete_torrents(retry_joined, delete_files=delete_files)
+        except ServiceClientError as exc:
+            logger.debug("No se pudo verificar estado post-borrado en qBittorrent: %s", exc.message)
+
+    return len(matched_primary_hashes) if matched_primary_hashes else len(hashes_to_delete)

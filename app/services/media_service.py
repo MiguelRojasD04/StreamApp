@@ -1051,11 +1051,14 @@ class MediaService:
         removed_queue_items = 0
         removed_torrents = 0
         known_hashes: set[str] = set()
+        queue_release_names: list[str] = []
         actions: list[str] = []
 
-        # 1. Localizar en Radarr/Sonarr, recopilar TODOS los hashes (cola + historial completo) y borrar
+        # 1. Localizar en Radarr/Sonarr y recopilar TODOS los hashes (historial + cola activa)
         arr_client = self.radarr if media_type == "movie" else self.sonarr
         arr_label = "Radarr" if media_type == "movie" else "Sonarr"
+        arr_id: Optional[int] = None
+        queue_ids_to_delete: list[int] = []
 
         if arr_client and arr_client.is_configured:
             arr_entry: Optional[dict[str, Any]] = None
@@ -1092,7 +1095,7 @@ class MediaService:
                 if not year and isinstance(arr_entry.get("year"), int):
                     year = str(arr_entry["year"])
 
-                # 1a. Recopilar hashes del HISTORIAL COMPLETO (incluye torrents ya terminados/seeding en qBittorrent)
+                # 1a. Recopilar hashes del HISTORIAL COMPLETO (incluye torrents ya terminados/seeding)
                 try:
                     history = (
                         await arr_client.get_movie_history(arr_id)
@@ -1103,53 +1106,68 @@ class MediaService:
                 except ServiceClientError:
                     pass
 
-                # 1b. Cancelar cualquier descarga activa en cola
+                # 1b. Inspeccionar cola activa ANTES de eliminar nada (para no perder los hashes en qBittorrent)
                 try:
                     queue = await arr_client.get_queue()
                     match_key = "movieId" if media_type == "movie" else "seriesId"
-                    matching = [rec for rec in queue if rec.get(match_key) == arr_id and rec.get("id") is not None]
+                    matching = [
+                        rec
+                        for rec in queue
+                        if isinstance(rec, dict) and rec.get(match_key) == arr_id and rec.get("id") is not None
+                    ]
                     if matching:
                         known_hashes.update(collect_hashes_from_records(matching))
-                        q_ids = [int(rec["id"]) for rec in matching]
-                        await arr_client.delete_queue_items(
-                            q_ids,
-                            remove_from_client=True,
-                            blocklist=False,
-                        )
-                        removed_queue_items = len(q_ids)
+                        queue_ids_to_delete = [int(rec["id"]) for rec in matching]
+                        for rec in matching:
+                            rec_title = str(rec.get("title") or "").strip()
+                            if rec_title and rec_title not in queue_release_names:
+                                queue_release_names.append(rec_title)
                 except ServiceClientError:
                     pass
 
-                # 1c. Eliminar película/serie de Radarr/Sonarr borrando carpeta y archivos del disco
-                try:
-                    if media_type == "movie":
-                        await arr_client.delete_movie(arr_id, delete_files=delete_files)
-                    else:
-                        await arr_client.delete_series(arr_id, delete_files=delete_files)
-                    deleted_from_arr = True
-                    actions.append(
-                        f"borrada de {arr_label} y disco" if delete_files else f"borrada de {arr_label}"
-                    )
-                except ServiceNotFoundError:
-                    pass
-
-        # 2. Purgar TODOS los torrents asociados en qBittorrent (activos, pausados y seeding) + sus archivos
+        # 2. PRIMERO purgar en qBittorrent (stop + deleteFiles=true) antes de que Radarr/Sonarr toque la cola
         removed_torrents = await purge_torrents_from_qbit(
             self.qbit,
             known_hashes=known_hashes,
             media_type=media_type,
             titles=titles,
             year=year,
+            exact_names=queue_release_names,
             delete_files=delete_files,
         )
         if removed_torrents > 0:
             actions.append(
                 f"{removed_torrents} torrent(s) borrados en qBittorrent"
             )
-        elif removed_queue_items > 0:
-            actions.append("descarga activa eliminada")
 
-        # 3. Limpiar solicitudes y registro de media en Seerr
+        # 3. DESPUÉS limpiar la cola activa y eliminar película/serie de Radarr/Sonarr (con deleteFiles=true)
+        if arr_client and arr_client.is_configured and arr_id is not None:
+            if queue_ids_to_delete:
+                try:
+                    await arr_client.delete_queue_items(
+                        queue_ids_to_delete,
+                        remove_from_client=delete_files,
+                        blocklist=False,
+                    )
+                    removed_queue_items = len(queue_ids_to_delete)
+                    if removed_torrents == 0:
+                        actions.append("descarga activa eliminada")
+                except ServiceClientError:
+                    pass
+
+            try:
+                if media_type == "movie":
+                    await arr_client.delete_movie(arr_id, delete_files=delete_files)
+                else:
+                    await arr_client.delete_series(arr_id, delete_files=delete_files)
+                deleted_from_arr = True
+                actions.append(
+                    f"borrada de {arr_label} y disco" if delete_files else f"borrada de {arr_label}"
+                )
+            except ServiceNotFoundError:
+                pass
+
+        # 4. Limpiar solicitudes y registro de media en Seerr
         if self.seerr.is_configured:
             for req in media_info.get("requests") or []:
                 if isinstance(req, dict) and isinstance(req.get("id"), int):
@@ -1165,6 +1183,18 @@ class MediaService:
                     actions.append("limpiada en Seerr")
                 except ServiceNotFoundError:
                     pass
+
+        logger.info(
+            "Borrado total media (type=%s, tmdb=%s, arr_id=%s, delete_files=%s): arr=%s, queue=%d, qbit=%d, seerr=%s",
+            media_type,
+            tmdb_id,
+            arr_id,
+            delete_files,
+            deleted_from_arr,
+            removed_queue_items,
+            removed_torrents,
+            deleted_from_seerr,
+        )
 
         kind_label = "Película" if media_type == "movie" else "Serie"
         if not deleted_from_arr and not deleted_from_seerr and removed_queue_items == 0 and removed_torrents == 0:

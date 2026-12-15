@@ -2,6 +2,14 @@
 
 Todos los cambios relevantes de **StreamApp** (App Nativa iOS SwiftUI + Backend BFF FastAPI) siguen [Versionado Semántico (SemVer)](https://semver.org/lang/es/).
 
+## [1.7.1] — 2026-12-15
+### Corregido
+- **Borrado físico blindado en qBittorrent (`deleteFiles=true`) antes de limpiar Sonarr/Radarr:**
+  - Invertido el orden de ejecución en `DELETE /api/media/{movie|tv}/{id}` y `DELETE /api/downloads/{source}/{id}`: ahora el BFF purga primero qBittorrent (deteniendo los torrents y enviando `/api/v2/torrents/delete` con `deleteFiles=true`), antes de eliminar los registros en la cola de Sonarr/Radarr, evitando que al borrarse primero en *arr queden carpetas completas huérfanas en disco.
+  - Compatibilidad CSRF reforzada en qBittorrent v5.x enviando tanto `Origin` como `Referer`, parada previa automática (`/api/v2/torrents/stop` con fallback a `/pause`), trazabilidad en logs y verificación/reintento si algún torrent persiste tras el borrado.
+  - Respaldo por nombre exacto del release al cancelar desde Descargas y coincidencia mejorada para títulos de series cortos (3–4 caracteres) y carpetas de packs.
+- **Borrado total directo en la pestaña `Pedidos`:** al deslizar o pulsar cancelar sobre una solicitud en `RequestsView`, ahora puedes elegir entre **«Eliminar del servidor (archivos + qBittorrent)»** o **«Cancelar solo el pedido en Seerr»**.
+
 ## [1.7.0] — 2026-12-14
 ### Añadido
 - **Forzar importación manual en un toque (`Manual Import` de Radarr y Sonarr):**

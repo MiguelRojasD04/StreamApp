@@ -1,9 +1,12 @@
 """Cliente asíncrono para qBittorrent WebUI API v2 con re-autenticación automática."""
 
 import asyncio
+import logging
 import time
 from typing import Any, Optional
 import httpx
+
+logger = logging.getLogger(__name__)
 
 from app.clients.base import (
     ServiceAuthError,
@@ -35,7 +38,7 @@ class QBittorrentClient:
         self._client = httpx.AsyncClient(
             base_url=self.base_url,
             timeout=build_timeout(timeout_seconds),
-            headers={"Referer": self.base_url},
+            headers={"Referer": self.base_url, "Origin": self.base_url},
         )
 
     @property
@@ -73,7 +76,7 @@ class QBittorrentClient:
                         "username": self.username,
                         "password": self.password,
                     },
-                    headers={"Referer": self.base_url},
+                    headers={"Referer": self.base_url, "Origin": self.base_url},
                 )
             except httpx.TimeoutException as exc:
                 raise ServiceUnavailableError(
@@ -128,7 +131,7 @@ class QBittorrentClient:
                 path,
                 params=params,
                 data=data,
-                headers={"Referer": self.base_url},
+                headers={"Referer": self.base_url, "Origin": self.base_url},
             )
         except httpx.TimeoutException as exc:
             raise ServiceUnavailableError(
@@ -174,6 +177,24 @@ class QBittorrentClient:
         payload = response.json()
         return payload if isinstance(payload, list) else []
 
+    async def stop_torrents(self, hashes: str) -> None:
+        """Detiene uno o varios torrents (stop en qBit 5.x, fallback pause en 4.x)."""
+        try:
+            await self._request(
+                "POST",
+                "/api/v2/torrents/stop",
+                data={"hashes": hashes},
+            )
+        except ServiceClientError as exc:
+            if exc.status_code == 404:
+                await self._request(
+                    "POST",
+                    "/api/v2/torrents/pause",
+                    data={"hashes": hashes},
+                )
+            else:
+                raise
+
     async def delete_torrents(
         self,
         hashes: str,
@@ -181,12 +202,18 @@ class QBittorrentClient:
         delete_files: bool = True,
     ) -> None:
         """Elimina uno o varios torrents (separados por `|`) de qBittorrent."""
+        delete_flag = "true" if delete_files else "false"
+        logger.info(
+            "Enviando /api/v2/torrents/delete a qBittorrent (hashes=%s, deleteFiles=%s)",
+            hashes,
+            delete_flag,
+        )
         await self._request(
             "POST",
             "/api/v2/torrents/delete",
             data={
                 "hashes": hashes,
-                "deleteFiles": "true" if delete_files else "false",
+                "deleteFiles": delete_flag,
             },
         )
 

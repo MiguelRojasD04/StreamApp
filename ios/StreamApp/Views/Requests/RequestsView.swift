@@ -171,7 +171,7 @@ struct RequestsView: View {
                 .environmentObject(toast)
             }
             .confirmationDialog(
-                "¿Cancelar solicitud en Seerr?",
+                "¿Qué quieres eliminar de «\(requestPendingCancel?.title ?? "esta solicitud")»?",
                 isPresented: Binding(
                     get: { requestPendingCancel != nil },
                     set: { if !$0 { requestPendingCancel = nil } }
@@ -179,7 +179,28 @@ struct RequestsView: View {
                 titleVisibility: .visible
             ) {
                 if let item = requestPendingCancel {
-                    Button("Cancelar solo la solicitud en Seerr", role: .destructive) {
+                    Button("Eliminar del servidor (archivos + qBittorrent)", role: .destructive) {
+                        Haptics.warning()
+                        Task {
+                            let client = settings.makeAPIClient()
+                            let ok = await requestsVM.deleteMediaCompletely(
+                                item: item,
+                                client: client,
+                                toast: toast
+                            )
+                            if ok {
+                                await exploreVM.fetchContent(client: client)
+                                await downloadsVM.refresh(
+                                    client: client,
+                                    includeSeeding: settings.includeSeeding
+                                )
+                            }
+                            requestPendingCancel = nil
+                        }
+                    }
+
+                    Button("Cancelar solo el pedido en Seerr", role: .destructive) {
+                        Haptics.medium()
                         Task {
                             await requestsVM.cancelRequest(
                                 item: item,
@@ -194,7 +215,7 @@ struct RequestsView: View {
                     requestPendingCancel = nil
                 }
             } message: {
-                Text("Esto elimina el registro del pedido en Seerr. Si quieres borrar también los archivos del servidor y de Radarr/Sonarr, entra en la ficha del título y pulsa «Eliminar del servidor».")
+                Text("«Eliminar del servidor» borra la serie/película de Radarr/Sonarr junto a sus archivos en disco, purga todos sus torrents y datos en qBittorrent y limpia Seerr.")
             }
         }
     }

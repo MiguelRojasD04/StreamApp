@@ -927,11 +927,12 @@ class DownloadsService:
             arr_media_id: Optional[int] = None
             tmdb_id: Optional[int] = None
             titles: list[str] = []
+            release_names: list[str] = []
             year: Optional[str] = None
             hashes_to_clean: set[str] = set()
             all_queue_ids = list(queue_ids)
 
-            # Inspeccionar la cola antes de borrar para poder eliminar también la película/serie completa
+            # Inspeccionar la cola antes de borrar para poder limpiar primero qBittorrent y/o la serie completa
             if delete_media or effective_remove_client:
                 try:
                     current_queue = await client.get_queue()
@@ -942,6 +943,9 @@ class DownloadsService:
                         dl_hash = str(rec.get("downloadId") or "").strip().lower()
                         if dl_hash:
                             hashes_to_clean.add(dl_hash)
+                        rec_title = str(rec.get("title") or "").strip()
+                        if rec_title and rec_title not in release_names:
+                            release_names.append(rec_title)
                         if source == "radarr":
                             if isinstance(rec.get("movieId"), int):
                                 arr_media_id = int(rec["movieId"])
@@ -972,6 +976,9 @@ class DownloadsService:
                                 dl_hash = str(rec.get("downloadId") or "").strip().lower()
                                 if dl_hash:
                                     hashes_to_clean.add(dl_hash)
+                                rec_title = str(rec.get("title") or "").strip()
+                                if rec_title and rec_title not in release_names:
+                                    release_names.append(rec_title)
 
                         try:
                             history = (
@@ -985,13 +992,7 @@ class DownloadsService:
                 except ServiceClientError:
                     pass
 
-            await client.delete_queue_items(
-                all_queue_ids,
-                remove_from_client=effective_remove_client,
-                blocklist=blocklist,
-            )
-
-            # Purga exhaustiva en qBittorrent (activos + seeding del historial + respaldo por nombre)
+            # PRIMERO purgar en qBittorrent (stop + deleteFiles=true) antes de que Radarr/Sonarr toque el torrent
             removed_torrents = 0
             if effective_remove_client and self.qbit.is_configured:
                 removed_torrents = await purge_torrents_from_qbit(
@@ -999,9 +1000,17 @@ class DownloadsService:
                     known_hashes=hashes_to_clean,
                     media_type="movie" if source == "radarr" else "tv",
                     titles=titles if delete_media else [],
+                    exact_names=release_names,
                     year=year,
                     delete_files=True,
                 )
+
+            # DESPUÉS eliminar de la cola de Radarr/Sonarr
+            await client.delete_queue_items(
+                all_queue_ids,
+                remove_from_client=effective_remove_client,
+                blocklist=blocklist,
+            )
 
             actions: list[str] = ["eliminada de la cola"]
             if effective_remove_client:
@@ -1058,6 +1067,11 @@ class DownloadsService:
             )
 
         # Torrent huérfano en qBittorrent
+        if remove_from_client:
+            try:
+                await self.qbit.stop_torrents(cleaned_id)
+            except ServiceClientError:
+                pass
         await self.qbit.delete_torrents(
             cleaned_id,
             delete_files=remove_from_client,

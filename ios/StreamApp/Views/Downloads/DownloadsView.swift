@@ -5,6 +5,8 @@ import UIKit
 
 struct DownloadsView: View {
     @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var exploreVM: ExploreViewModel
+    @EnvironmentObject private var requestsVM: RequestsViewModel
     @EnvironmentObject private var downloadsVM: DownloadsViewModel
     @EnvironmentObject private var toast: ToastManager
 
@@ -208,15 +210,21 @@ struct DownloadsView: View {
                     item: item,
                     isDeleting: downloadsVM.isDeleting,
                     onConfirm: { removeFromClient, blocklist, deleteMedia in
-                        await downloadsVM.confirmDelete(
+                        let client = settings.makeAPIClient()
+                        let ok = await downloadsVM.confirmDelete(
                             item: item,
                             removeFromClient: removeFromClient,
                             blocklist: blocklist,
                             deleteMedia: deleteMedia,
-                            client: settings.makeAPIClient(),
+                            client: client,
                             includeSeeding: settings.includeSeeding,
                             toast: toast
                         )
+                        if ok && deleteMedia {
+                            await exploreVM.fetchContent(client: client)
+                            await requestsVM.refresh(client: client, showLoader: false)
+                        }
+                        return ok
                     }
                 )
             }

@@ -170,13 +170,12 @@ struct RequestsView: View {
                 .environmentObject(settings)
                 .environmentObject(toast)
             }
-            .confirmationDialog(
+            .alert(
                 "¿Qué quieres eliminar de «\(requestPendingCancel?.title ?? "esta solicitud")»?",
                 isPresented: Binding(
                     get: { requestPendingCancel != nil },
                     set: { if !$0 { requestPendingCancel = nil } }
-                ),
-                titleVisibility: .visible
+                )
             ) {
                 if let item = requestPendingCancel {
                     Button("Eliminar del servidor (archivos + qBittorrent)", role: .destructive) {

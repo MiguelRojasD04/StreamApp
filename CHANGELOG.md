@@ -2,6 +2,12 @@
 
 Todos los cambios relevantes de **StreamApp** (App Nativa iOS SwiftUI + Backend BFF FastAPI) siguen [Versionado Semántico (SemVer)](https://semver.org/lang/es/).
 
+## [1.7.2] — 2026-12-18
+### Corregido
+- **Eliminada la pastilla naranja/verde vacía inferior en el detalle (`MediaDetailSheet`):** cuando una película o serie ya está solicitada o disponible (sin temporadas solicitables), se oculta el dock inferior por completo para evitar cápsulas sin acción con texto invisible sobre Liquid Glass tintado en iOS 26/27.
+- **Modales de confirmación centrados (`.alert`):** sustituidos los `.confirmationDialog` de `MediaDetailSheet` y `RequestsView` por `.alert` nativos centrados, eliminando el popover flotante desplazado arriba con flecha apuntando a la portada en iOS 26/27.
+- **Sincronización inmediata tras borrar desde `Descargas`:** al eliminar una película o serie completa desde `DownloadsView`, se refrescan automáticamente las pestañas `Explorar` y `Pedidos`.
+
 ## [1.7.1] — 2026-12-15
 ### Corregido
 - **Borrado físico blindado en qBittorrent (`deleteFiles=true`) antes de limpiar Sonarr/Radarr:**

@@ -298,12 +298,13 @@ struct MediaDetailSheet: View {
         }
         .ignoresSafeArea(edges: .top)
         .safeAreaInset(edge: .bottom) {
-            stickyActionDock(detail)
+            if shouldShowActionDock(detail) {
+                stickyActionDock(detail)
+            }
         }
-        .confirmationDialog(
+        .alert(
             "¿Eliminar «\(detail.title)» del servidor?",
-            isPresented: $showDeleteConfirmation,
-            titleVisibility: .visible
+            isPresented: $showDeleteConfirmation
         ) {
             Button("Eliminar por completo y borrar archivos", role: .destructive) {
                 Task { await deleteMediaFromServer(detail) }
@@ -740,6 +741,13 @@ struct MediaDetailSheet: View {
         }
     }
 
+    private func shouldShowActionDock(_ detail: MediaDetailResponse) -> Bool {
+        if detail.mediaType == .movie {
+            return detail.requestable
+        }
+        return detail.seasons.contains(where: \.requestable)
+    }
+
     @ViewBuilder
     private func stickyActionDock(_ detail: MediaDetailResponse) -> some View {
         Group {
@@ -788,15 +796,6 @@ struct MediaDetailSheet: View {
             .buttonStyle(AppleScaleButtonStyle())
             .shadow(color: ctaTint.opacity(0.32), radius: 14, y: 6)
             .disabled(isSubmitting)
-        } else {
-            let isAvail = detail.availability == .available
-            let text = isAvail ? "Disponible en tu servidor Jellyfin" : "Película ya solicitada o en proceso"
-            Label(text, systemImage: isAvail ? "checkmark.circle.fill" : "clock.fill")
-                .font(.system(.subheadline, design: .rounded).weight(.semibold))
-                .foregroundStyle(isAvail ? AppleTheme.green : AppleTheme.orange)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 13.5)
-                .liquidGlassCapsule(tint: isAvail ? AppleTheme.green : AppleTheme.orange)
         }
     }
 
@@ -834,13 +833,6 @@ struct MediaDetailSheet: View {
             .buttonStyle(AppleScaleButtonStyle())
             .shadow(color: disabled ? .clear : ctaTint.opacity(0.32), radius: 14, y: 6)
             .disabled(disabled)
-        } else {
-            Label("Todas las temporadas disponibles o solicitadas", systemImage: "checkmark.circle.fill")
-                .font(.system(.subheadline, design: .rounded).weight(.semibold))
-                .foregroundStyle(AppleTheme.green)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 13.5)
-                .liquidGlassCapsule(tint: AppleTheme.green)
         }
     }
 
